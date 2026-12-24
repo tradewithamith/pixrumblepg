@@ -13,6 +13,7 @@ import {
   SKIN_LIST,
   WEAPONS,
 } from './config';
+import { isValidDateKey } from './dailyReward';
 import type {
   AvatarId,
   ClothesId,
@@ -163,8 +164,25 @@ export async function loadPlayerProfile(): Promise<PlayerProfile> {
   const tutorialCompleted =
     typeof raw.tutorialCompleted === 'boolean' ? raw.tutorialCompleted : hasLegacyProgress;
 
+  const dailyRewardLastClaimDate = isValidDateKey(raw.dailyRewardLastClaimDate)
+    ? raw.dailyRewardLastClaimDate
+    : null;
+  const dailyRewardLastAmount =
+    dailyRewardLastClaimDate &&
+    typeof raw.dailyRewardLastAmount === 'number' &&
+    Number.isFinite(raw.dailyRewardLastAmount) &&
+    raw.dailyRewardLastAmount > 0
+      ? Math.floor(raw.dailyRewardLastAmount)
+      : null;
+
+  const bestWave = Number.isFinite(raw.bestWave) && raw.bestWave! >= 1 ? Math.floor(raw.bestWave!) : 1;
+  const highestCompletedLevel =
+    typeof raw.highestCompletedLevel === 'number' && Number.isFinite(raw.highestCompletedLevel) && raw.highestCompletedLevel >= 0
+      ? Math.floor(raw.highestCompletedLevel)
+      : Math.max(0, bestWave - 1);
+
   return {
-    schemaVersion: 4,
+    schemaVersion: 6,
     tutorialCompleted,
     avatarId,
     paletteId,
@@ -176,7 +194,8 @@ export async function loadPlayerProfile(): Promise<PlayerProfile> {
     skinTier,
     coins: Number.isFinite(raw.coins) && raw.coins! >= 0 ? Math.floor(raw.coins!) : DEFAULT_PROFILE.coins,
     highScore: Number.isFinite(raw.highScore) && raw.highScore! >= 0 ? Math.floor(raw.highScore!) : 0,
-    bestWave: Number.isFinite(raw.bestWave) && raw.bestWave! >= 1 ? Math.floor(raw.bestWave!) : 1,
+    bestWave,
+    highestCompletedLevel,
     autoFire,
     unlockedSkins,
     unlockedWeapons,
@@ -188,6 +207,8 @@ export async function loadPlayerProfile(): Promise<PlayerProfile> {
     unlockedPalettes,
     powerLevels,
     settings,
+    dailyRewardLastClaimDate,
+    dailyRewardLastAmount,
   };
 }
 

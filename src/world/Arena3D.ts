@@ -21,6 +21,7 @@ import {
   getSkillStats,
 } from '../config';
 import type { GameAudio } from '../audio';
+import { playgama } from '../playgama';
 import { warmupShaders } from '../shaderWarmup';
 import type {
   AvatarId,
@@ -386,6 +387,7 @@ export class Arena3D {
   private touchLookPointerId: number | null = null;
   private touchLookLastX = 0;
   private touchLookLastY = 0;
+  private manualTouchFire = false;
 
   // Weapons & Skills
   private weaponLevels: Partial<Record<WeaponId, number>> = {};
@@ -450,9 +452,7 @@ export class Arena3D {
     this.touchStickZone = document.getElementById('touch-stick-zone');
     this.touchStickKnob = document.getElementById('touch-stick-knob');
 
-    this.isTouchMode =
-      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
-      (navigator.maxTouchPoints ?? 0) > 0;
+    this.isTouchMode = playgama.isMobileOrTablet();
     document.body.classList.toggle('touch-mode', this.isTouchMode);
 
     this.initRendererAndScene();
@@ -1207,9 +1207,32 @@ export class Arena3D {
     this.touchLookPointerId = null;
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.manualTouchFire = false;
     if (this.touchStickKnob) {
       this.touchStickKnob.style.transform = 'translate3d(0px, 0px, 0)';
     }
+    document.querySelectorAll('#touch-action-pad .touch-btn.pressed').forEach((el) => {
+      el.classList.remove('pressed');
+    });
+  }
+
+  public cancelTouchInputs(): void {
+    this.resetTouchInputs();
+  }
+
+  public refreshTouchMode(): void {
+    const mobileOrTablet = playgama.isMobileOrTablet();
+    if (mobileOrTablet && !this.isTouchMode) {
+      this.isTouchMode = true;
+      this.syncCombatUiMode();
+    } else if (!mobileOrTablet && this.isTouchMode && this.screenMode !== 'playing') {
+      this.isTouchMode = false;
+      this.syncCombatUiMode();
+    }
+  }
+
+  public setManualFire(active: boolean): void {
+    this.manualTouchFire = active && this.screenMode === 'playing' && !document.body.classList.contains('portrait-blocked');
   }
 
   private pulseReticle(): void {
@@ -1237,7 +1260,7 @@ export class Arena3D {
   }
 
   private onTouchStickDown = (e: PointerEvent): void => {
-    if (this.screenMode !== 'playing') return;
+    if (this.screenMode !== 'playing' || document.body.classList.contains('portrait-blocked')) return;
     e.preventDefault();
     e.stopPropagation();
     if (!this.isTouchMode) {
@@ -1253,7 +1276,9 @@ export class Arena3D {
   };
 
   private updateTouchStick(clientX: number, clientY: number): void {
-    const maxRadius = 38;
+    const baseEl = this.touchStickZone?.querySelector('.touch-stick-base') as HTMLElement | null;
+    const baseSize = baseEl ? baseEl.getBoundingClientRect().width : 112;
+    const maxRadius = Math.max(24, Math.min(40, baseSize * 0.34));
     let dx = clientX - this.touchStickCenterX;
     let dy = clientY - this.touchStickCenterY;
     const dist = Math.hypot(dx, dy);
@@ -1261,8 +1286,9 @@ export class Arena3D {
       dx = (dx / dist) * maxRadius;
       dy = (dy / dist) * maxRadius;
     }
-    this.touchMoveX = Math.abs(dx) < 4 ? 0 : dx / maxRadius;
-    this.touchMoveY = Math.abs(dy) < 4 ? 0 : dy / maxRadius;
+    const deadzone = maxRadius * 0.12;
+    this.touchMoveX = Math.abs(dx) < deadzone ? 0 : dx / maxRadius;
+    this.touchMoveY = Math.abs(dy) < deadzone ? 0 : dy / maxRadius;
     if (this.touchStickKnob) {
       this.touchStickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
     }
@@ -1322,7 +1348,7 @@ export class Arena3D {
   };
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (this.screenMode !== 'playing') return;
+    if (this.screenMode !== 'playing' || document.body.classList.contains('portrait-blocked')) return;
 
     if (e.pointerType === 'touch') {
       if (!this.isTouchMode) {
@@ -1818,6 +1844,46 @@ export class Arena3D {
       return false;
     }
     return false;
+  }
+
+  public revivePlayer(): boolean {
+    if (this.screenMode !== 'gameover') return false;
+    this.hp = Math.max(1, Math.round(this.maxHp * 0.5));
+    this.invulnTimer = 2.5;
+    this.playerFlashTimer = 0.25;
+    this.dashTimer = 0;
+
+    // Clear nearby enemy projectiles and push nearby enemies back so revive feels fair
+    const safeRadius = 9.0;
+    for (let i = 0; i < this.bulletPool.length; i++) {
+      const b = this.bulletPool[i];
+      if (b.active && b.fromEnemy && Math.hypot(b.x - this.px, b.z - this.pz) <= safeRadius) {
+        this.spawnBurst(b.x, b.y, b.z, 0x00f0ff, 3, 5);
+        b.active = false;
+      }
+    }
+    for (let i = 0; i < this.activeEnemies.length; i++) {
+      const e = this.activeEnemies[i];
+      if (!e || !e.active) continue;
+      const dist = Math.hypot(e.x - this.px, e.z - this.pz);
+      if (dist < 6.5) {
+        const nx = dist > 0.01 ? (e.x - this.px) / dist : 1;
+        const nz = dist > 0.01 ? (e.z - this.pz) / dist : 0;
+        const push = Math.max(2.5, 6.8 - dist);
+        this.resolveObstacles(e.x + nx * push, e.z + nz * push, e.hitRadius);
+        e.x = this.scratchPos.x;
+        e.z = this.scratchPos.z;
+      }
+    }
+
+    this.keysDown.clear();
+    this.resetHoverPointer();
+    this.resetFrameTimer();
+    this.setScreenMode('playing');
+    this.showSectorBanner('REVIVED!', '#22f59d');
+    this.hooks.audio.playSfx('levelup', { volume: 0.8, rate: 1.05 });
+    this.emitHud();
+    return true;
   }
 
   private clearRunEntities(): void {
@@ -2513,7 +2579,7 @@ export class Arena3D {
 
   private updateWeapons(dt: number): void {
     const profile = this.hooks.getProfile();
-    const shouldFire = profile.settings.autoFire || this.pointerDown;
+    const shouldFire = profile.settings.autoFire || this.pointerDown || this.manualTouchFire;
 
     // 1. Autonomous 3D Plasma Orbiters
     const orbLvl = this.weaponLevels.orbiter ?? 0;
@@ -3205,6 +3271,7 @@ export class Arena3D {
     for (const m of this.bladeMeshes) m.visible = false;
 
     profile.bestWave = Math.max(profile.bestWave, nextLevelNum);
+    profile.highestCompletedLevel = Math.max(profile.highestCompletedLevel ?? 0, clearedLevel);
     profile.highScore = Math.max(profile.highScore, this.score);
 
     this.resetHoverPointer();

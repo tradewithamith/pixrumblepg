@@ -7,14 +7,20 @@ import {
   HAIR_STYLES,
   PALETTES,
 } from './config';
-import { crazyGames } from './crazygames';
+import {
+  canClaimDailyMysteryBox,
+  getUtcDateKey,
+  pickWeightedDailyReward,
+} from './dailyReward';
 import { EconomyService } from './economy';
+import { playgama } from './playgama';
 import { loadPlayerProfile, savePlayerProfile } from './storage';
 import type {
   AvatarId,
   ClothesId,
   CosmeticId,
   HairId,
+  LeaderboardCategory,
   PaletteId,
   PlayerProfile,
   PowerUpgradeId,
@@ -26,48 +32,218 @@ import { GameUI } from './ui';
 import { Arena3D } from './world/Arena3D';
 
 async function bootstrap(): Promise<void> {
-  // Initialize CrazyGames SDK v3 (safe no-op outside CrazyGames) and signal loading start
-  const sdkInitPromise = crazyGames.init((muted) => {
-    audio?.setExternalMute(muted);
-  });
-  crazyGames.loadingStart();
-
-  if (document.fonts?.ready) {
-    try {
-      await document.fonts.ready;
-    } catch {
-      // Proceed if font loading fails
-    }
-  }
-
   const profile: PlayerProfile = await loadPlayerProfile();
-  let audio: GameAudio | null = new GameAudio(profile.settings.bgmVolume, profile.settings.sfxVolume);
-  const gameAudio = audio;
+  const gameAudio = new GameAudio(profile.settings.bgmVolume, profile.settings.sfxVolume);
   void gameAudio.preload();
-  void sdkInitPromise;
+
+  let coinSyncTimer: number | null = null;
+  let pendingCoinBalance: number | null = null;
+
+  const scheduleTotalCoinsSync = (balance: number) => {
+    const safeBalance = Math.max(0, Math.floor(balance));
+    if (safeBalance <= playgama.getStatus().lastSubmittedScores.total_coins) return;
+    pendingCoinBalance = safeBalance;
+    if (coinSyncTimer !== null) return;
+    coinSyncTimer = window.setTimeout(() => {
+      coinSyncTimer = null;
+      const toSend = pendingCoinBalance;
+      pendingCoinBalance = null;
+      if (toSend !== null) {
+        void playgama.submitLeaderboardValue('total_coins', toSend);
+      }
+    }, 1500);
+  };
+
+  const flushTotalCoinsSync = () => {
+    if (coinSyncTimer !== null) {
+      window.clearTimeout(coinSyncTimer);
+      coinSyncTimer = null;
+    }
+    const toSend = pendingCoinBalance ?? Math.max(0, Math.floor(profile.coins));
+    pendingCoinBalance = null;
+    void playgama.submitLeaderboardValue('total_coins', toSend);
+  };
+
+  const syncLeaderboards = () => {
+    if (coinSyncTimer !== null) {
+      window.clearTimeout(coinSyncTimer);
+      coinSyncTimer = null;
+    }
+    pendingCoinBalance = null;
+    void playgama.syncAllLeaderboards({
+      coins: profile.coins,
+      highScore: profile.highScore,
+      highestCompletedLevel: profile.highestCompletedLevel ?? 0,
+    });
+  };
 
   const economy = new EconomyService({
+    onCoinsChanged: (newBalance, delta) => {
+      if (delta > 0) {
+        scheduleTotalCoinsSync(newBalance);
+      }
+    },
     onPersist: (p) => savePlayerProfile(p),
   });
 
   const container = document.getElementById('game-container')!;
   let arena!: Arena3D;
   let ui!: GameUI;
+  let reviveUsedThisRun = false;
+  let lastVictoryCoinsEarned = 0;
+  let lastVictoryBonusClaimed = false;
+  let dailyBoxInFlight = false;
+  let wasPlayingBeforeAd = false;
+  let pausedByPlatform = false;
+  let pausedByOrientation = false;
+  let platformPaused = false;
+  let orientationBlocked = false;
+  let adActive = false;
 
-  const startRun = () => {
-    gameAudio.unlockAndPlayBgm();
-    ui.showHud();
-    arena.startNewRun();
+  const rotateOverlay = document.getElementById('rotate-overlay');
+  const rotateLockBtn = document.getElementById('btn-rotate-lock') as HTMLButtonElement | null;
+  const rotateStatusEl = document.getElementById('rotate-lock-status');
+
+  const syncSuspendedAudio = () => {
+    gameAudio.setAdMuted(platformPaused || adActive || orientationBlocked);
+  };
+
+  const applyOrientationState = () => {
+    const mobileOrTablet = playgama.isMobileOrTablet();
+    const isPortrait = mobileOrTablet && playgama.getOrientation() === 'portrait';
+    const wasBlocked = orientationBlocked;
+    orientationBlocked = isPortrait;
+
+    document.body.classList.toggle('portrait-blocked', isPortrait);
+    rotateOverlay?.classList.toggle('hidden', !isPortrait);
+    syncSuspendedAudio();
+
+    if (!arena) return;
+
+    if (isPortrait) {
+      arena.cancelTouchInputs();
+      if (arena.screenMode === 'playing') {
+        pausedByOrientation = true;
+        const paused = arena.togglePause();
+        ui?.setPaused(paused);
+      }
+      playgama.sendGameplayStopped();
+    } else if (wasBlocked && !isPortrait) {
+      if (!adActive && !platformPaused && pausedByOrientation && arena.screenMode === 'paused') {
+        pausedByOrientation = false;
+        const paused = arena.togglePause();
+        ui?.setPaused(paused);
+      }
+      arena.refreshTouchMode();
+      arena.resetFrameTimer();
+      ui?.setMutedDisplay(gameAudio.isMuted());
+    }
+  };
+
+  const syncPlatformUi = () => {
+    ui?.setPlatformCapabilities({
+      leaderboardVisible: playgama.canShowLeaderboardUI(),
+      rewardedSupported: playgama.isRewardedSupported(),
+    });
+  };
+
+  // Initialize Playgama Bridge v2 (safe fallback in standalone browsers)
+  const sdkInitPromise = playgama.init({
+    onAudioStateChange: (isEnabled) => {
+      gameAudio.setExternalMute(!isEnabled);
+      ui?.setMutedDisplay(gameAudio.isMuted());
+    },
+    onPauseStateChange: (isPaused) => {
+      if (!arena) return;
+      platformPaused = isPaused;
+      syncSuspendedAudio();
+      if (isPaused) {
+        if (arena.screenMode === 'playing') {
+          pausedByPlatform = true;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        playgama.sendGameplayStopped();
+      } else {
+        if (!adActive && !orientationBlocked && pausedByPlatform && arena.screenMode === 'paused') {
+          pausedByPlatform = false;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        arena.resetFrameTimer();
+        ui?.setMutedDisplay(gameAudio.isMuted());
+      }
+    },
+    onAdVisibilityChange: (isShowingAd) => {
+      if (!arena) return;
+      adActive = isShowingAd;
+      syncSuspendedAudio();
+      if (isShowingAd) {
+        if (arena.screenMode === 'playing') {
+          wasPlayingBeforeAd = true;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        playgama.sendGameplayStopped();
+      } else {
+        if (!platformPaused && !orientationBlocked && wasPlayingBeforeAd && arena.screenMode === 'paused') {
+          wasPlayingBeforeAd = false;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        arena.resetFrameTimer();
+        ui?.setMutedDisplay(gameAudio.isMuted());
+      }
+    },
+    onOrientationChange: () => {
+      applyOrientationState();
+    },
+  });
+
+  const startRun = (fromGameOver = false) => {
+    if (playgama.isAdInFlight() || orientationBlocked) return;
+    if (playgama.isMobileOrTablet()) {
+      void playgama.requestLandscapeOrientation();
+    }
+    const launch = () => {
+      gameAudio.unlockAndPlayBgm();
+      reviveUsedThisRun = false;
+      lastVictoryBonusClaimed = false;
+      playgama.hideBanner();
+      ui.showHud();
+      arena.startNewRun();
+      playgama.sendLevelStarted(1);
+    };
+
+    if (fromGameOver && playgama.isInterstitialSupported() && playgama.getInterstitialCooldownRemainingMs() === 0) {
+      void playgama.showInterstitial('play_again').finally(launch);
+    } else {
+      launch();
+    }
   };
 
   const nextLevel = () => {
-    ui.hideVictory();
-    arena.startNextLevel();
+    if (playgama.isAdInFlight()) return;
+    const advance = () => {
+      lastVictoryBonusClaimed = false;
+      playgama.hideBanner();
+      ui.hideVictory();
+      arena.startNextLevel();
+      playgama.sendLevelStarted(arena.getPublicState().wave);
+    };
+
+    if (playgama.isInterstitialSupported() && playgama.getInterstitialCooldownRemainingMs() === 0) {
+      void playgama.showInterstitial('next_level').finally(advance);
+    } else {
+      advance();
+    }
   };
 
   const openShop = () => {
+    if (playgama.isAdInFlight()) return;
     const fromVictory = arena.screenMode === 'victory';
     if (arena.openShop()) {
+      playgama.hideBanner();
       ui.setPaused(false);
       ui.showShop(undefined, fromVictory);
     }
@@ -88,6 +264,9 @@ async function bootstrap(): Promise<void> {
   };
 
   const togglePause = () => {
+    if (orientationBlocked) return;
+    pausedByPlatform = false;
+    pausedByOrientation = false;
     const paused = arena.togglePause();
     ui.setPaused(paused);
   };
@@ -104,7 +283,7 @@ async function bootstrap(): Promise<void> {
       savePlayerProfile(p);
       arena?.applySettings();
     },
-    onStartRun: startRun,
+    onStartRun: () => startRun(!document.getElementById('gameover-overlay')?.classList.contains('hidden')),
     onNextLevel: nextLevel,
     onToggleAutoFire: () => {
       profile.settings.autoFire = !profile.settings.autoFire;
@@ -121,6 +300,94 @@ async function bootstrap(): Promise<void> {
     onTogglePause: togglePause,
     onOpenShop: openShop,
     onCloseShop: closeShop,
+    onOpenLeaderboard: async (category: LeaderboardCategory) => {
+      const lbType = playgama.getLeaderboardType();
+      if (lbType === 'native_popup') {
+        await playgama.showNativeLeaderboard(category);
+        return 'native';
+      }
+      return playgama.getLeaderboardEntries(category, 'permanent');
+    },
+    getPlayerIdentityLabel: () => playgama.getPlayerIdentity().name,
+    onWatchReviveAd: async () => {
+      if (reviveUsedThisRun || arena.screenMode !== 'gameover' || playgama.isAdInFlight()) {
+        return 'unavailable';
+      }
+      const status = await playgama.showRewarded('revive');
+      if (status === 'rewarded' && !reviveUsedThisRun && arena.screenMode === 'gameover') {
+        if (arena.revivePlayer()) {
+          reviveUsedThisRun = true;
+          playgama.hideBanner();
+          return 'rewarded';
+        }
+        return 'failed';
+      }
+      return status === 'rewarded' ? 'failed' : status;
+    },
+    onWatchDoubleCoinsAd: async () => {
+      if (lastVictoryBonusClaimed || lastVictoryCoinsEarned <= 0 || playgama.isAdInFlight()) {
+        return { status: 'unavailable', bonusCoins: 0 };
+      }
+      const coinsToGrant = lastVictoryCoinsEarned;
+      const status = await playgama.showRewarded('double_coins');
+      if (status === 'rewarded' && !lastVictoryBonusClaimed && coinsToGrant > 0) {
+        lastVictoryBonusClaimed = true;
+        const before = profile.coins;
+        economy.grantCoins(profile, coinsToGrant, 'rewarded_ad');
+        const bonus = Math.max(0, profile.coins - before);
+        savePlayerProfile(profile);
+        ui.renderHub(profile);
+        return { status: 'rewarded', bonusCoins: bonus };
+      }
+      return { status: status === 'rewarded' ? 'failed' : status, bonusCoins: 0 };
+    },
+    onOpenDailyMysteryBox: async () => {
+      if (!canClaimDailyMysteryBox(profile.dailyRewardLastClaimDate)) {
+        return { status: 'already_claimed' };
+      }
+      if (dailyBoxInFlight || playgama.isAdInFlight()) {
+        return { status: 'unavailable' };
+      }
+      dailyBoxInFlight = true;
+      try {
+        const status = await playgama.showRewarded('daily_mystery_box');
+        if (status !== 'rewarded') {
+          return { status };
+        }
+        // Re-verify daily claim eligibility immediately after genuine rewarded callback
+        if (!canClaimDailyMysteryBox(profile.dailyRewardLastClaimDate)) {
+          return { status: 'already_claimed' };
+        }
+        const { tier, index } = pickWeightedDailyReward();
+        profile.dailyRewardLastClaimDate = getUtcDateKey();
+        profile.dailyRewardLastAmount = tier.amount;
+        economy.grantCoins(profile, tier.amount, 'daily_mystery_box');
+        savePlayerProfile(profile);
+        return { status: 'rewarded', tier, index };
+      } finally {
+        dailyBoxInFlight = false;
+      }
+    },
+    onDailyMysteryBoxCollected: () => {
+      ui.renderHub(profile);
+    },
+    onPlayDailyBoxSfx: (event, progress = 0) => {
+      if (event === 'open') {
+        gameAudio.playSfx('ui', { volume: 0.65, rate: 1.15, jitter: 0 });
+      } else if (event === 'tick') {
+        const rate = 0.85 + Math.min(1, Math.max(0, progress)) * 0.55;
+        gameAudio.playSfx('ui', { volume: 0.34, rate, jitter: 0.02 });
+      } else if (event === 'reveal') {
+        gameAudio.playSfx('levelup', { volume: 0.72, rate: 1.0, jitter: 0 });
+      } else if (event === 'jackpot') {
+        gameAudio.playSfx('levelup', { volume: 0.85, rate: 1.12, jitter: 0 });
+        window.setTimeout(() => {
+          gameAudio.playSfx('coin', { volume: 0.8, rate: 1.18, jitter: 0.04 });
+        }, 160);
+      } else if (event === 'collect') {
+        gameAudio.playSfx('coin', { volume: 0.85, rate: 1.05, jitter: 0.02 });
+      }
+    },
     onBuyWeapon: (wid: WeaponId) => {
       const runLv = arena.getWeaponLevels()[wid] ?? 0;
       const res = economy.buyOrUpgradeWeapon(profile, wid, runLv, () => {
@@ -231,16 +498,23 @@ async function bootstrap(): Promise<void> {
       profile.tutorialCompleted = true;
       savePlayerProfile(profile);
       if (startImmediately && arena.screenMode === 'title') {
-        startRun();
+        startRun(false);
       }
     },
     onReturnToHub: () => {
+      if (playgama.isAdInFlight()) return;
       arena.returnToHub();
+      syncLeaderboards();
       ui.renderHub(profile);
       ui.showHub();
+      playgama.showBanner('bottom', 'main_menu');
     },
     onTriggerSlot: (slot) => {
+      if (orientationBlocked) return;
       arena.triggerSlot(slot);
+    },
+    onSetManualFire: (active) => {
+      arena.setManualFire(active);
     },
     onPlayUiClick: () => {
       gameAudio.unlockAndPlayBgm();
@@ -251,19 +525,42 @@ async function bootstrap(): Promise<void> {
       arena?.getSkillLevels() ?? { nova: 1, blades: 0, strike: 0, meteor: 0 },
   });
 
+  // Sync saved sound state immediately across all screens/icons
+  ui.setMutedDisplay(gameAudio.isMuted());
+
+  void sdkInitPromise.then(() => {
+    syncPlatformUi();
+    ui.setMutedDisplay(gameAudio.isMuted());
+    arena?.refreshTouchMode();
+    applyOrientationState();
+  });
+
   arena = new Arena3D(container, {
     audio: gameAudio,
     getProfile: () => profile,
     onSceneReady: () => {
-      crazyGames.loadingStop();
+      void sdkInitPromise.finally(() => {
+        syncPlatformUi();
+        playgama.sendGameReady();
+        syncLeaderboards();
+        if (arena.screenMode === 'title') {
+          playgama.showBanner('bottom', 'main_menu');
+        }
+      });
       ui.setSceneReady();
       ui.maybeShowFirstTimeTutorial();
     },
     onScreenModeChange: (mode) => {
-      if (mode === 'playing' && !document.hidden) {
-        crazyGames.gameplayStart();
+      if (mode === 'playing' && !document.hidden && !playgama.isAdInFlight()) {
+        playgama.hideBanner();
+        playgama.sendGameplayStarted();
       } else {
-        crazyGames.gameplayStop();
+        playgama.sendGameplayStopped();
+      }
+      if (mode === 'title') {
+        playgama.showBanner('bottom', 'main_menu');
+      } else {
+        playgama.hideBanner();
       }
       if (mode === 'paused') {
         ui.setPaused(true);
@@ -276,35 +573,65 @@ async function bootstrap(): Promise<void> {
       ui.showLevelUpToast(level, boostSummary);
     },
     onLevelVictory: (summary) => {
+      lastVictoryCoinsEarned = summary.levelCoinsEarned;
+      lastVictoryBonusClaimed = false;
       savePlayerProfile(profile);
-      crazyGames.happytime();
+      playgama.sendLevelCompleted(summary.clearedLevel);
+      syncLeaderboards();
       ui.showVictory(summary);
     },
     onGameOver: (summary) => {
       savePlayerProfile(profile);
-      if (summary.isNewBest) {
-        crazyGames.happytime();
-      }
-      ui.showGameOver(summary);
+      syncLeaderboards();
+      ui.showGameOver({
+        ...summary,
+        canRevive: !reviveUsedThisRun,
+      });
     },
     onToggleShopKey: toggleShop,
     onTogglePauseKey: togglePause,
   });
 
-  // Pause gameplay, silence audio, and stop CrazyGames gameplay tracking on tab/app backgrounding
+  // Pause gameplay, silence audio, and stop Playgama gameplay tracking on tab/app backgrounding
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       gameAudio.setVisibilityMuted(true);
-      if (arena.screenMode === 'playing') {
+      flushTotalCoinsSync();
+      if (arena.screenMode === 'playing' && !orientationBlocked) {
         togglePause();
       } else {
-        crazyGames.gameplayStop();
+        playgama.sendGameplayStopped();
       }
     } else {
       gameAudio.setVisibilityMuted(false);
       arena.resetFrameTimer();
+      applyOrientationState();
+      ui.setMutedDisplay(gameAudio.isMuted());
     }
   });
+
+  // Mobile landscape-only orientation monitoring & gesture zoom prevention
+  const portraitMq = typeof window.matchMedia === 'function' ? window.matchMedia('(orientation: portrait)') : null;
+  window.addEventListener('resize', applyOrientationState);
+  window.addEventListener('orientationchange', () => {
+    applyOrientationState();
+    window.setTimeout(applyOrientationState, 180);
+  });
+  portraitMq?.addEventListener?.('change', applyOrientationState);
+  document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+
+  rotateLockBtn?.addEventListener('click', () => {
+    void playgama.requestLandscapeOrientation().then((locked) => {
+      if (rotateStatusEl) {
+        rotateStatusEl.textContent = locked
+          ? 'Landscape lock requested.'
+          : 'Please rotate your device sideways manually.';
+      }
+      applyOrientationState();
+    });
+  });
+
+  applyOrientationState();
 
   registerAutoSave(() => ({ hyper_blitz_profile_v1: profile }), { intervalMs: 15000 });
 
@@ -325,7 +652,7 @@ async function bootstrap(): Promise<void> {
     resume() {
       if (arena.screenMode === 'paused') togglePause();
     },
-    startRun,
+    startRun: () => startRun(false),
     toggleCameraMode: () => {
       arena.toggleCameraMode();
     },
@@ -351,6 +678,7 @@ async function bootstrap(): Promise<void> {
     tutorialStep: () => ui.getTutorialStep(),
     openTutorial: () => ui.openTutorial(true),
     getAudioStatus: () => gameAudio.getStatus(),
+    getPlatformStatus: () => ({ ...playgama.getStatus() }),
   };
 }
 

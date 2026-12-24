@@ -1,0 +1,20 @@
+{
+  "device": {
+    "useBuiltInOrientationPopup": true,
+    "supportedOrientations": [
+      "landscape"
+    ]
+  },
+  "leaderboards": [
+    {
+      "id": "top_score",
+      "isMain": true
+    },
+    {
+      "id": "total_coins"
+    },
+    {
+      "id": "match_levels"
+    }
+  ]
+}

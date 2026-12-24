@@ -93,6 +93,7 @@ export type BossType =
 
 export type CameraMode = 'behind' | 'side';
 export type PixelQuality = 'retro' | 'sharp';
+export type LeaderboardCategory = 'total_coins' | 'top_score' | 'match_levels';
 
 export interface GameSettings {
   bgmVolume: number; // 0..1
@@ -117,6 +118,7 @@ export interface PlayerProfile {
   coins: number;
   highScore: number;
   bestWave: number;
+  highestCompletedLevel: number;
   autoFire: boolean;
   unlockedSkins: SkinId[];
   unlockedWeapons: WeaponId[];
@@ -128,6 +130,8 @@ export interface PlayerProfile {
   unlockedPalettes: PaletteId[];
   powerLevels: Record<PowerUpgradeId, number>;
   settings: GameSettings;
+  dailyRewardLastClaimDate: string | null;
+  dailyRewardLastAmount: number | null;
 }
 
 export interface UpgradeOption {
@@ -191,6 +195,7 @@ export interface RunSummary {
   level: number;
   coinsEarned: number;
   totalCoins: number;
+  canRevive?: boolean;
 }
 
 export interface GameHandle {
@@ -231,8 +236,10 @@ export interface GameHandle {
     bgmRequested: boolean;
     bgmPlaying: boolean;
     muted: boolean;
+    userMuted?: boolean;
     fallbackCount: number;
   };
+  getPlatformStatus?: () => Record<string, unknown>;
 }
 
 declare global {

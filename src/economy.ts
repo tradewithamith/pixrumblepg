@@ -40,10 +40,16 @@ export interface PurchaseResult {
 }
 
 /**
- * Future-ready currency source hook for CrazyGames Basic Launch & optional future rewards.
- * Currently all shop purchases use earned in-game Pix Coins exclusively (no IAP / paid packs).
+ * Currency source tracking for earned Pix Coins and opt-in rewarded ad bonuses.
+ * All shop purchases use earned in-game Pix Coins exclusively (no IAP / paid packs).
  */
-export type CoinSource = 'enemy_drop' | 'boss_bounty' | 'run_bonus' | 'future_reward';
+export type CoinSource =
+  | 'enemy_drop'
+  | 'boss_bounty'
+  | 'run_bonus'
+  | 'rewarded_ad'
+  | 'daily_mystery_box'
+  | 'future_reward';
 
 export interface EconomyHooks {
   onCoinsChanged?: (newBalance: number, delta: number, source: CoinSource | 'purchase') => void;

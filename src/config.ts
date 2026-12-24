@@ -7,6 +7,7 @@ import type {
   EnemyType,
   GameSettings,
   HairId,
+  LeaderboardCategory,
   PaletteId,
   PlayerProfile,
   PowerUpgradeId,
@@ -14,6 +15,67 @@ import type {
   SkinId,
   WeaponId,
 } from './types';
+
+/**
+ * Centralized Playgama global leaderboard IDs.
+ * IMPORTANT: Each ID below must be created/configured in the Playgama Developer Dashboard
+ * after uploading the game listing.
+ */
+export const LEADERBOARD_IDS: Record<LeaderboardCategory, string> = {
+  total_coins: 'total_coins',
+  top_score: 'top_score',
+  match_levels: 'match_levels',
+};
+
+export const LEADERBOARD_ORDER: readonly LeaderboardCategory[] = [
+  'total_coins',
+  'top_score',
+  'match_levels',
+] as const;
+
+export interface LeaderboardCategoryMeta {
+  id: string;
+  category: LeaderboardCategory;
+  tabLabel: string;
+  title: string;
+  valueLabel: string;
+  selfLabel: string;
+  emptyMessage: string;
+  unavailableMessage: string;
+}
+
+export const LEADERBOARD_META: Record<LeaderboardCategory, LeaderboardCategoryMeta> = {
+  total_coins: {
+    id: LEADERBOARD_IDS.total_coins,
+    category: 'total_coins',
+    tabLabel: 'COINS',
+    title: 'TOTAL COINS',
+    valueLabel: 'COINS',
+    selfLabel: 'YOUR COINS',
+    emptyMessage: 'No coin rankings yet. Earn Pix Coins to claim #1!',
+    unavailableMessage: 'Global Coins leaderboard is unavailable on this platform or outside Playgama. Your local balance is shown above.',
+  },
+  top_score: {
+    id: LEADERBOARD_IDS.top_score,
+    category: 'top_score',
+    tabLabel: 'BEST SCORE',
+    title: 'BEST SCORE',
+    valueLabel: 'PTS',
+    selfLabel: 'YOUR BEST',
+    emptyMessage: 'No scores yet. Play a run to claim #1!',
+    unavailableMessage: 'Global Best Score leaderboard is unavailable on this platform or outside Playgama. Your local best score is shown above.',
+  },
+  match_levels: {
+    id: LEADERBOARD_IDS.match_levels,
+    category: 'match_levels',
+    tabLabel: 'MATCH LEVELS',
+    title: 'MATCH LEVELS',
+    valueLabel: 'LVL',
+    selfLabel: 'MAX CLEARED',
+    emptyMessage: 'No cleared levels yet. Defeat a boss to claim #1!',
+    unavailableMessage: 'Global Match Levels leaderboard is unavailable on this platform or outside Playgama. Your highest completed level is shown above.',
+  },
+};
 
 // 3D Arena radius in world meters (diameter = 116m open pixel arena)
 export const ARENA_RADIUS = 58;
@@ -45,7 +107,7 @@ export function formatCoins(val: number): string {
 }
 
 export const DEFAULT_PROFILE: PlayerProfile = {
-  schemaVersion: 4,
+  schemaVersion: 6,
   tutorialCompleted: false,
   avatarId: 'striker',
   paletteId: 'cyan',
@@ -58,6 +120,7 @@ export const DEFAULT_PROFILE: PlayerProfile = {
   coins: 250,
   highScore: 0,
   bestWave: 1,
+  highestCompletedLevel: 0,
   autoFire: true,
   unlockedSkins: ['base'],
   unlockedWeapons: ['pulse', 'scatter', 'katana'],
@@ -82,6 +145,8 @@ export const DEFAULT_PROFILE: PlayerProfile = {
     regen: 0,
   },
   settings: { ...DEFAULT_SETTINGS },
+  dailyRewardLastClaimDate: null,
+  dailyRewardLastAmount: null,
 };
 
 export interface AvatarConfig {

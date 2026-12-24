@@ -3,6 +3,7 @@ import {
   CLOTHES_STYLES,
   COSMETIC_ITEMS,
   HAIR_STYLES,
+  LEADERBOARD_META,
   MAX_SKILL_LEVEL,
   MAX_WEAPON_LEVEL,
   PALETTES,
@@ -19,6 +20,13 @@ import {
   getWeaponCost,
   getWeaponStats,
 } from './config';
+import {
+  DAILY_MYSTERY_REWARDS,
+  canClaimDailyMysteryBox,
+  formatCountdown,
+  getMsUntilNextUtcDay,
+  type DailyMysteryRewardTier,
+} from './dailyReward';
 import type { PurchaseResult } from './economy';
 import {
   getCustomPartIcon,
@@ -34,6 +42,7 @@ import type {
   CosmeticId,
   HairId,
   HudSnapshot,
+  LeaderboardCategory,
   LevelVictorySummary,
   PaletteId,
   PlayerProfile,
@@ -45,8 +54,32 @@ import type {
   WeaponId,
 } from './types';
 import { PreviewStage3D, type PreviewLoadout } from './world/PreviewStage3D';
+import type { PlaygamaLeaderboardResult } from './playgama';
 
 export type ShopTabId = 'weapons' | 'skills' | 'power' | 'skins' | 'customize';
+
+const SOUND_ICON_ON_SVG =
+  '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">' +
+  '<rect x="2" y="6" width="3" height="4" fill="currentColor"/>' +
+  '<rect x="5" y="5" width="2" height="6" fill="currentColor"/>' +
+  '<rect x="7" y="3" width="2" height="10" fill="currentColor"/>' +
+  '<rect x="11" y="5" width="1" height="6" fill="currentColor"/>' +
+  '<rect x="13" y="3" width="1" height="10" fill="currentColor"/>' +
+  '</svg>';
+
+const SOUND_ICON_OFF_SVG =
+  '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">' +
+  '<rect x="2" y="6" width="3" height="4" fill="currentColor"/>' +
+  '<rect x="5" y="5" width="2" height="6" fill="currentColor"/>' +
+  '<rect x="7" y="3" width="2" height="10" fill="currentColor"/>' +
+  '<rect x="11" y="5" width="1" height="1" fill="currentColor"/>' +
+  '<rect x="12" y="6" width="1" height="1" fill="currentColor"/>' +
+  '<rect x="13" y="7" width="1" height="2" fill="currentColor"/>' +
+  '<rect x="14" y="5" width="1" height="1" fill="currentColor"/>' +
+  '<rect x="14" y="10" width="1" height="1" fill="currentColor"/>' +
+  '<rect x="12" y="9" width="1" height="1" fill="currentColor"/>' +
+  '<rect x="11" y="10" width="1" height="1" fill="currentColor"/>' +
+  '</svg>';
 
 export interface UiCallbacks {
   onProfileChange: (profile: PlayerProfile, healDelta?: boolean) => void;
@@ -59,6 +92,17 @@ export interface UiCallbacks {
   onTogglePause: () => void;
   onOpenShop: () => void;
   onCloseShop: () => void;
+  onOpenLeaderboard?: (category: LeaderboardCategory) => Promise<PlaygamaLeaderboardResult | 'native'>;
+  getPlayerIdentityLabel?: () => string | null;
+  onWatchReviveAd?: () => Promise<'rewarded' | 'skipped' | 'failed' | 'unavailable'>;
+  onWatchDoubleCoinsAd?: () => Promise<{ status: 'rewarded' | 'skipped' | 'failed' | 'unavailable'; bonusCoins: number }>;
+  onOpenDailyMysteryBox?: () => Promise<{
+    status: 'rewarded' | 'skipped' | 'failed' | 'unavailable' | 'already_claimed';
+    tier?: DailyMysteryRewardTier;
+    index?: number;
+  }>;
+  onDailyMysteryBoxCollected?: () => void;
+  onPlayDailyBoxSfx?: (event: 'open' | 'tick' | 'reveal' | 'jackpot' | 'collect', progress?: number) => void;
   onBuyWeapon: (wid: WeaponId) => PurchaseResult;
   onBuySkill: (sid: SkillId) => PurchaseResult;
   onBuyPower: (pid: PowerUpgradeId) => PurchaseResult;
@@ -70,6 +114,7 @@ export interface UiCallbacks {
   onTutorialComplete: (startImmediately: boolean) => void;
   onReturnToHub: () => void;
   onTriggerSlot: (slot: 'dash' | SkillId) => void;
+  onSetManualFire?: (active: boolean) => void;
   onPlayUiClick: () => void;
   getRunWeaponLevels: () => Partial<Record<WeaponId, number>>;
   getRunSkillLevels: () => Record<SkillId, number>;
@@ -86,6 +131,35 @@ export class GameUI {
   private controlsOverlay = document.getElementById('controls-overlay')!;
   private howtoOverlay = document.getElementById('howto-overlay')!;
   private settingsOverlay = document.getElementById('settings-overlay')!;
+  private leaderboardOverlay = document.getElementById('leaderboard-overlay');
+  private hubLbBtn = document.getElementById('btn-open-leaderboard') as HTMLButtonElement | null;
+  private goLbBtn = document.getElementById('btn-go-leaderboard') as HTMLButtonElement | null;
+  private victoryDoubleBtn = document.getElementById('btn-victory-double') as HTMLButtonElement | null;
+  private goReviveBtn = document.getElementById('btn-go-revive') as HTMLButtonElement | null;
+  private vicAdFeedback = document.getElementById('vic-ad-feedback');
+  private goAdFeedback = document.getElementById('go-ad-feedback');
+  private dailyBoxOverlay = document.getElementById('daily-box-overlay');
+  private dailyBoxCard = document.getElementById('daily-box-card');
+  private dailyBoxTitle = document.getElementById('daily-box-title');
+  private dailyBoxSub = document.getElementById('daily-box-sub');
+  private dailyBoxCountdown = document.getElementById('daily-box-countdown');
+  private dailyBoxBtn = document.getElementById('btn-daily-box') as HTMLButtonElement | null;
+  private dailyBoxFeedback = document.getElementById('daily-box-feedback');
+  private dbStage = document.getElementById('db-stage');
+  private dbReel = document.getElementById('db-reel');
+  private dbParticles = document.getElementById('db-particles');
+  private dbResultRarity = document.getElementById('db-result-rarity');
+  private dbResultAmount = document.getElementById('db-result-amount');
+  private dbCollectBtn = document.getElementById('btn-daily-collect') as HTMLButtonElement | null;
+  private dailyCountdownTimer: number | null = null;
+  private dailyShuffleTimer: number | null = null;
+  private dailyAdBusy = false;
+  private dailyRevealActive = false;
+  private activeLeaderboardCategory: LeaderboardCategory = 'top_score';
+  private leaderboardRequestSeq = 0;
+  private lastMutedRendered: boolean | null = null;
+  private doubleCoinsClaimedForVictory = false;
+  private rewardedAvailable = false;
 
   private profile: PlayerProfile;
   private callbacks: UiCallbacks;
@@ -200,7 +274,9 @@ export class GameUI {
 
     this.bindStaticButtons();
     this.bindSettingsControls();
+    this.renderDailyReelSlots();
     this.renderHub(profile);
+    this.startDailyCountdownTicker();
 
     window.addEventListener('resize', this.onResize);
   }
@@ -298,6 +374,9 @@ export class GameUI {
           } else if (overlay.dataset.returnToPause === '1') {
             delete overlay.dataset.returnToPause;
             this.pauseOverlay.classList.remove('hidden');
+          } else if (overlay.dataset.returnToGameover === '1') {
+            delete overlay.dataset.returnToGameover;
+            this.gameoverOverlay.classList.remove('hidden');
           }
         }
       });
@@ -326,6 +405,117 @@ export class GameUI {
 
     document.getElementById('btn-mute')!.addEventListener('click', () => {
       this.callbacks.onToggleMute();
+    });
+    document.getElementById('btn-hub-mute')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+    });
+    document.getElementById('btn-pause-mute')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+    });
+    document.getElementById('set-mute-toggle')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+    });
+
+    const openLeaderboard = () => {
+      this.callbacks.onPlayUiClick();
+      void this.openLeaderboardModal(this.activeLeaderboardCategory);
+    };
+    this.hubLbBtn?.addEventListener('click', openLeaderboard);
+    this.goLbBtn?.addEventListener('click', openLeaderboard);
+    document.getElementById('btn-lb-refresh')?.addEventListener('click', () => {
+      this.callbacks.onPlayUiClick();
+      void this.refreshLeaderboardEntries();
+    });
+    document.querySelectorAll<HTMLButtonElement>('#lb-tabs .lb-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = btn.dataset.lbCat as LeaderboardCategory | undefined;
+        if (!cat || cat === this.activeLeaderboardCategory) return;
+        this.callbacks.onPlayUiClick();
+        this.activeLeaderboardCategory = cat;
+        this.syncLeaderboardTabs();
+        void this.refreshLeaderboardEntries();
+      });
+    });
+
+    this.dailyBoxBtn?.addEventListener('click', () => {
+      void this.handleDailyMysteryBoxClick();
+    });
+
+    this.dbCollectBtn?.addEventListener('click', () => {
+      if (!this.dailyRevealActive) return;
+      this.dailyRevealActive = false;
+      this.callbacks.onPlayDailyBoxSfx?.('collect');
+      this.dailyBoxOverlay?.classList.add('hidden');
+      this.dbStage?.classList.remove('is-opened', 'is-shaking');
+      if (this.dbParticles) this.dbParticles.innerHTML = '';
+      if (this.dailyBoxFeedback) this.dailyBoxFeedback.textContent = '';
+      this.callbacks.onDailyMysteryBoxCollected?.();
+      this.renderHub(this.profile);
+    });
+
+    this.victoryDoubleBtn?.addEventListener('click', async () => {
+      if (!this.callbacks.onWatchDoubleCoinsAd || this.doubleCoinsClaimedForVictory || !this.victoryDoubleBtn) return;
+      this.callbacks.onPlayUiClick();
+      const vicShopBtn = document.getElementById('btn-victory-shop') as HTMLButtonElement | null;
+      const vicNextBtn = document.getElementById('btn-next-level') as HTMLButtonElement | null;
+      this.victoryDoubleBtn.disabled = true;
+      if (vicShopBtn) vicShopBtn.disabled = true;
+      if (vicNextBtn) vicNextBtn.disabled = true;
+      if (this.vicAdFeedback) this.vicAdFeedback.textContent = 'Loading rewarded ad...';
+      try {
+        const res = await this.callbacks.onWatchDoubleCoinsAd();
+        if (res.status === 'rewarded' && res.bonusCoins > 0) {
+          this.doubleCoinsClaimedForVictory = true;
+          this.victoryDoubleBtn.textContent = 'BONUS CLAIMED!';
+          document.getElementById('vic-total-coins')!.textContent = formatCoins(this.profile.coins);
+          if (this.vicAdFeedback) this.vicAdFeedback.textContent = `+${formatCoins(res.bonusCoins)} bonus Pix Coins granted!`;
+        } else if (res.status === 'skipped') {
+          this.victoryDoubleBtn.disabled = false;
+          if (this.vicAdFeedback) this.vicAdFeedback.textContent = 'Finish the ad to claim 2X bonus coins.';
+        } else if (res.status === 'unavailable') {
+          this.victoryDoubleBtn.disabled = false;
+          if (this.vicAdFeedback) this.vicAdFeedback.textContent = 'Rewarded ad is unavailable right now (Playgama required).';
+        } else {
+          this.victoryDoubleBtn.disabled = false;
+          if (this.vicAdFeedback) this.vicAdFeedback.textContent = 'Ad failed to load. Please try again.';
+        }
+      } finally {
+        if (vicShopBtn) vicShopBtn.disabled = false;
+        if (vicNextBtn) vicNextBtn.disabled = false;
+      }
+    });
+
+    this.goReviveBtn?.addEventListener('click', async () => {
+      if (!this.callbacks.onWatchReviveAd || !this.goReviveBtn) return;
+      this.callbacks.onPlayUiClick();
+      const playAgainBtn = document.getElementById('btn-play-again') as HTMLButtonElement | null;
+      const goMenuBtn = document.getElementById('btn-go-menu') as HTMLButtonElement | null;
+      this.goReviveBtn.disabled = true;
+      if (playAgainBtn) playAgainBtn.disabled = true;
+      if (goMenuBtn) goMenuBtn.disabled = true;
+      if (this.goLbBtn) this.goLbBtn.disabled = true;
+      if (this.goAdFeedback) this.goAdFeedback.textContent = 'Loading rewarded ad...';
+      try {
+        const status = await this.callbacks.onWatchReviveAd();
+        if (status === 'rewarded') {
+          this.gameoverOverlay.classList.add('hidden');
+          this.hudOverlay.classList.remove('hidden');
+          if (this.goAdFeedback) this.goAdFeedback.textContent = '';
+        } else if (status === 'skipped') {
+          this.goReviveBtn.disabled = false;
+          if (this.goAdFeedback) this.goAdFeedback.textContent = 'Finish the ad to revive.';
+        } else if (status === 'unavailable') {
+          this.goReviveBtn.disabled = false;
+          if (this.goAdFeedback) this.goAdFeedback.textContent = 'Rewarded ad is unavailable right now (Playgama required).';
+        } else {
+          this.goReviveBtn.disabled = false;
+          if (this.goAdFeedback) this.goAdFeedback.textContent = 'Ad failed to load. Please try again.';
+        }
+      } finally {
+        if (playAgainBtn) playAgainBtn.disabled = false;
+        if (goMenuBtn) goMenuBtn.disabled = false;
+        if (this.goLbBtn) this.goLbBtn.disabled = false;
+      }
     });
 
     document.getElementById('btn-pause')!.addEventListener('click', () => {
@@ -410,14 +600,32 @@ export class GameUI {
       });
     });
 
-    // Touch action pad buttons
+    // Touch action pad buttons (multitouch + instant pressed feedback)
     document.querySelectorAll<HTMLButtonElement>('#touch-action-pad .touch-btn').forEach((btn) => {
+      const slot = btn.dataset.slot as 'dash' | SkillId | 'fire' | undefined;
+      if (!slot) return;
+
+      const release = () => {
+        btn.classList.remove('pressed');
+        if (slot === 'fire') {
+          this.callbacks.onSetManualFire?.(false);
+        }
+      };
+
       btn.addEventListener('pointerdown', (e) => {
+        if (document.body.classList.contains('portrait-blocked')) return;
         e.preventDefault();
         e.stopPropagation();
-        const slot = btn.dataset.slot as 'dash' | SkillId;
-        this.callbacks.onTriggerSlot(slot);
+        btn.classList.add('pressed');
+        if (slot === 'fire') {
+          this.callbacks.onSetManualFire?.(true);
+        } else {
+          this.callbacks.onTriggerSlot(slot);
+        }
       });
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('pointerleave', release);
     });
   }
 
@@ -485,6 +693,7 @@ export class GameUI {
     document.getElementById('set-sens-val')!.textContent = `${s.mouseSensitivity.toFixed(1)}x`;
     document.getElementById('set-freeorbit')!.textContent = s.freeMouseOrbit ? 'ON' : 'OFF';
     document.getElementById('set-autofire')!.textContent = s.autoFire ? 'ON' : 'OFF';
+    document.body.classList.toggle('autofire-off', !s.autoFire);
     document.getElementById('set-quality')!.textContent =
       s.pixelQuality === 'retro' ? 'RETRO 224P' : 'SHARP 320P';
   }
@@ -549,6 +758,234 @@ export class GameUI {
     document.getElementById('hub-coins')!.textContent = formatCoins(profile.coins);
     document.getElementById('hub-best')!.textContent = formatCoins(profile.highScore);
     document.getElementById('hub-wave')!.textContent = String(profile.bestWave);
+    this.updateDailyBoxCard();
+  }
+
+  private renderDailyReelSlots(): void {
+    if (!this.dbReel) return;
+    this.dbReel.innerHTML = DAILY_MYSTERY_REWARDS.map(
+      (tier, idx) => `
+      <div class="daily-slot" data-tier-index="${idx}" data-rarity="${tier.rarity}" style="--slot-color:${tier.colorCss}">
+        <div class="daily-slot-val">${tier.label}</div>
+        <div class="daily-slot-coin">COINS</div>
+        <div class="daily-slot-chance">${tier.weight}%</div>
+      </div>`,
+    ).join('');
+  }
+
+  private startDailyCountdownTicker(): void {
+    if (this.dailyCountdownTimer !== null) return;
+    this.dailyCountdownTimer = window.setInterval(() => {
+      if (!this.hubOverlay.classList.contains('hidden')) {
+        this.updateDailyBoxCard();
+      }
+    }, 1000);
+  }
+
+  private updateDailyBoxCard(): void {
+    if (!this.dailyBoxCard || !this.dailyBoxBtn) return;
+    // Keep the card visually waiting if the roulette reveal modal is currently open
+    if (this.dailyRevealActive) return;
+
+    const claimable = canClaimDailyMysteryBox(this.profile.dailyRewardLastClaimDate);
+    this.dailyBoxCard.classList.toggle('is-claimed', !claimable);
+
+    if (this.dailyAdBusy) {
+      this.dailyBoxBtn.disabled = true;
+      this.dailyBoxBtn.textContent = 'LOADING AD...';
+      if (this.dailyBoxTitle) this.dailyBoxTitle.textContent = 'DAILY MYSTERY BOX';
+      if (this.dailyBoxSub) this.dailyBoxSub.textContent = 'Finish the ad to unlock your reward!';
+      this.dailyBoxCountdown?.classList.add('hidden');
+      return;
+    }
+
+    if (claimable) {
+      this.dailyBoxBtn.disabled = false;
+      this.dailyBoxBtn.textContent = 'OPEN BOX (AD)';
+      if (this.dailyBoxTitle) this.dailyBoxTitle.textContent = 'DAILY MYSTERY BOX';
+      if (this.dailyBoxSub) this.dailyBoxSub.textContent = 'Win 10 – 1,000 Pix Coins daily!';
+      this.dailyBoxCountdown?.classList.add('hidden');
+    } else {
+      const remaining = formatCountdown(getMsUntilNextUtcDay());
+      const wonAmt = this.profile.dailyRewardLastAmount;
+      this.dailyBoxBtn.disabled = true;
+      this.dailyBoxBtn.textContent = 'CLAIMED';
+      if (this.dailyBoxTitle) this.dailyBoxTitle.textContent = 'CLAIMED TODAY';
+      if (this.dailyBoxSub) {
+        this.dailyBoxSub.textContent = wonAmt
+          ? `Won +${formatCoins(wonAmt)} Pix Coins today!`
+          : 'Come back tomorrow for a new box!';
+      }
+      if (this.dailyBoxCountdown) {
+        this.dailyBoxCountdown.textContent = `NEXT IN ${remaining} (00:00 UTC)`;
+        this.dailyBoxCountdown.classList.remove('hidden');
+      }
+    }
+  }
+
+  private async handleDailyMysteryBoxClick(): Promise<void> {
+    if (this.dailyAdBusy || this.dailyRevealActive || !this.callbacks.onOpenDailyMysteryBox) return;
+    if (!canClaimDailyMysteryBox(this.profile.dailyRewardLastClaimDate)) {
+      this.updateDailyBoxCard();
+      return;
+    }
+
+    this.callbacks.onPlayUiClick();
+    this.dailyAdBusy = true;
+    const startBtn = document.getElementById('btn-start-run') as HTMLButtonElement | null;
+    const prevStartDisabled = startBtn?.disabled ?? false;
+    if (startBtn) startBtn.disabled = true;
+    if (this.dailyBoxFeedback) this.dailyBoxFeedback.textContent = 'Loading rewarded ad...';
+    this.updateDailyBoxCard();
+
+    try {
+      const res = await this.callbacks.onOpenDailyMysteryBox();
+      if (res.status === 'rewarded' && res.tier && typeof res.index === 'number') {
+        if (this.dailyBoxFeedback) this.dailyBoxFeedback.textContent = '';
+        this.dailyAdBusy = false;
+        this.playDailyMysteryBoxAnimation(res.tier, res.index);
+      } else if (res.status === 'skipped') {
+        if (this.dailyBoxFeedback) {
+          this.dailyBoxFeedback.textContent = 'Ad skipped or closed — no reward claimed.';
+        }
+      } else if (res.status === 'already_claimed') {
+        if (this.dailyBoxFeedback) {
+          this.dailyBoxFeedback.textContent = 'Already claimed today! Come back tomorrow.';
+        }
+      } else if (res.status === 'unavailable') {
+        if (this.dailyBoxFeedback) {
+          this.dailyBoxFeedback.textContent = 'Rewarded ad is unavailable right now (Playgama required).';
+        }
+      } else {
+        if (this.dailyBoxFeedback) {
+          this.dailyBoxFeedback.textContent = 'Rewarded ad failed to load. Please try again.';
+        }
+      }
+    } finally {
+      this.dailyAdBusy = false;
+      if (startBtn && !prevStartDisabled) startBtn.disabled = false;
+      this.updateDailyBoxCard();
+    }
+  }
+
+  private playDailyMysteryBoxAnimation(winner: DailyMysteryRewardTier, targetIndex: number): void {
+    if (!this.dailyBoxOverlay || !this.dbReel || !this.dbCollectBtn) return;
+
+    if (this.dailyShuffleTimer !== null) {
+      window.clearTimeout(this.dailyShuffleTimer);
+      this.dailyShuffleTimer = null;
+    }
+
+    this.dailyRevealActive = true;
+    this.renderDailyReelSlots();
+    const slots = Array.from(this.dbReel.querySelectorAll<HTMLElement>('.daily-slot'));
+    const count = slots.length;
+    if (count === 0) return;
+
+    this.dailyBoxOverlay.classList.remove('hidden');
+    this.dbStage?.classList.remove('is-opened');
+    this.dbStage?.classList.add('is-shaking');
+    if (this.dbParticles) this.dbParticles.innerHTML = '';
+    if (this.dbResultRarity) {
+      this.dbResultRarity.textContent = 'SHUFFLING PRIZES...';
+      this.dbResultRarity.style.color = 'var(--cyan)';
+    }
+    if (this.dbResultAmount) {
+      this.dbResultAmount.textContent = '? ? ?';
+      this.dbResultAmount.style.color = 'var(--gold)';
+    }
+    this.dbCollectBtn.disabled = true;
+    this.dbCollectBtn.textContent = 'OPENING...';
+
+    this.callbacks.onPlayDailyBoxSfx?.('open');
+
+    // Deterministic step count so the decelerating roulette always lands on targetIndex
+    const fullLoops = 5;
+    const totalSteps = fullLoops * count + targetIndex;
+    let step = 0;
+
+    const advance = () => {
+      const currentIdx = step % count;
+      for (let i = 0; i < slots.length; i++) {
+        slots[i].classList.toggle('is-active', i === currentIdx);
+      }
+
+      const progress = step / Math.max(1, totalSteps);
+      this.callbacks.onPlayDailyBoxSfx?.('tick', progress);
+
+      if (step >= totalSteps) {
+        this.dailyShuffleTimer = null;
+        this.revealDailyReward(winner, slots, targetIndex);
+        return;
+      }
+
+      step += 1;
+      // Smooth cubic ease-out: fast start (~52ms), dramatic slow-down near end (~340ms)
+      const eased = Math.pow(step / Math.max(1, totalSteps), 2.6);
+      const delay = Math.round(52 + eased * 290);
+      this.dailyShuffleTimer = window.setTimeout(advance, delay);
+    };
+
+    advance();
+  }
+
+  private revealDailyReward(winner: DailyMysteryRewardTier, slots: HTMLElement[], targetIndex: number): void {
+    this.dbStage?.classList.remove('is-shaking');
+    this.dbStage?.classList.add('is-opened');
+
+    for (let i = 0; i < slots.length; i++) {
+      slots[i].classList.remove('is-active');
+      if (i === targetIndex) {
+        slots[i].classList.add('is-winner');
+      } else {
+        slots[i].classList.add('is-dimmed');
+      }
+    }
+
+    if (this.dbResultRarity) {
+      this.dbResultRarity.textContent = `${winner.rarity.toUpperCase()} REWARD!`;
+      this.dbResultRarity.style.color = winner.colorCss;
+    }
+    if (this.dbResultAmount) {
+      this.dbResultAmount.textContent = `+${formatCoins(winner.amount)} PIX COINS`;
+      this.dbResultAmount.style.color = winner.colorCss;
+    }
+
+    this.spawnDailyBoxParticles(winner.colorCss, winner.amount >= 500 ? 28 : 18);
+
+    const isJackpot = winner.amount >= 500;
+    this.callbacks.onPlayDailyBoxSfx?.(isJackpot ? 'jackpot' : 'reveal');
+
+    if (this.dbCollectBtn) {
+      this.dbCollectBtn.disabled = false;
+      this.dbCollectBtn.textContent = `COLLECT +${formatCoins(winner.amount)}`;
+    }
+  }
+
+  private spawnDailyBoxParticles(accentColor: string, count: number): void {
+    if (!this.dbParticles) return;
+    this.dbParticles.innerHTML = '';
+    const colors = ['#ffd43b', '#ffffff', accentColor, '#00f0ff'];
+    for (let i = 0; i < count; i++) {
+      const el = document.createElement('span');
+      const isCoin = i % 3 === 0;
+      el.className = isCoin ? 'db-particle is-coin' : 'db-particle';
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+      const dist = 54 + Math.random() * 88;
+      const dx = Math.round(Math.cos(angle) * dist);
+      const dy = Math.round(Math.sin(angle) * dist - 14);
+      const rot = Math.round((Math.random() - 0.5) * 320);
+      const color = colors[i % colors.length];
+      el.style.setProperty('--dx', `${dx}px`);
+      el.style.setProperty('--dy', `${dy}px`);
+      el.style.setProperty('--rot', `${rot}deg`);
+      el.style.animationDelay = `${(Math.random() * 0.08).toFixed(3)}s`;
+      if (!isCoin) {
+        el.style.background = color;
+        el.style.color = color;
+      }
+      this.dbParticles.appendChild(el);
+    }
   }
 
   public showHub(): void {
@@ -562,6 +999,8 @@ export class GameUI {
     this.pauseOverlay.classList.add('hidden');
     this.victoryOverlay.classList.add('hidden');
     this.gameoverOverlay.classList.add('hidden');
+    this.leaderboardOverlay?.classList.add('hidden');
+    this.updateDailyBoxCard();
   }
 
   public showHud(): void {
@@ -575,6 +1014,7 @@ export class GameUI {
     this.pauseOverlay.classList.add('hidden');
     this.victoryOverlay.classList.add('hidden');
     this.gameoverOverlay.classList.add('hidden');
+    this.leaderboardOverlay?.classList.add('hidden');
     this.controlsOverlay.classList.add('hidden');
     this.howtoOverlay.classList.add('hidden');
     this.settingsOverlay.classList.add('hidden');
@@ -599,6 +1039,17 @@ export class GameUI {
       `UP NEXT: LEVEL ${summary.nextLevel} • ${summary.nextThemeName} • BOSS: ${summary.nextBossName}`;
     document.getElementById('vic-next-threat')!.textContent = summary.nextThreatLabel;
     document.getElementById('btn-next-level')!.textContent = `NEXT LEVEL (LV.${summary.nextLevel}) →`;
+
+    this.doubleCoinsClaimedForVictory = false;
+    if (this.victoryDoubleBtn) {
+      this.victoryDoubleBtn.classList.remove('hidden');
+      const hasCoins = summary.levelCoinsEarned > 0;
+      this.victoryDoubleBtn.disabled = !hasCoins;
+      this.victoryDoubleBtn.textContent = hasCoins
+        ? `2X COINS - WATCH AD (+${formatCoins(summary.levelCoinsEarned)})`
+        : '2X COINS - WATCH AD';
+    }
+    if (this.vicAdFeedback) this.vicAdFeedback.textContent = '';
 
     this.victoryOverlay.classList.remove('hidden');
   }
@@ -1383,8 +1834,242 @@ export class GameUI {
     return sec;
   }
 
+  public setPlatformCapabilities(caps: { leaderboardVisible: boolean; rewardedSupported: boolean }): void {
+    this.rewardedAvailable = caps.rewardedSupported;
+    // Keep leaderboard and rewarded ad buttons visible so users see them even outside Playgama;
+    // clicking while unavailable displays a clear status message without granting fake rewards.
+    this.hubLbBtn?.classList.remove('hidden');
+    this.goLbBtn?.classList.remove('hidden');
+    this.victoryDoubleBtn?.classList.remove('hidden');
+    this.goReviveBtn?.classList.remove('hidden');
+    if (this.victoryDoubleBtn) {
+      this.victoryDoubleBtn.dataset.adSupported = caps.rewardedSupported ? '1' : '0';
+    }
+    if (this.goReviveBtn) {
+      this.goReviveBtn.dataset.adSupported = caps.rewardedSupported ? '1' : '0';
+    }
+    if (this.hubLbBtn) {
+      this.hubLbBtn.dataset.lbSupported = caps.leaderboardVisible ? '1' : '0';
+    }
+  }
+
+  private syncLeaderboardTabs(): void {
+    const titleEl = document.getElementById('lb-modal-title');
+    if (titleEl) {
+      titleEl.textContent = `LEADERBOARD • ${LEADERBOARD_META[this.activeLeaderboardCategory].title}`;
+    }
+    document.querySelectorAll<HTMLButtonElement>('#lb-tabs .lb-tab').forEach((btn) => {
+      const isActive = btn.dataset.lbCat === this.activeLeaderboardCategory;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+  }
+
+  private getLocalLeaderboardValue(category: LeaderboardCategory): number {
+    if (category === 'total_coins') return Math.max(0, Math.floor(this.profile.coins));
+    if (category === 'match_levels') return Math.max(0, Math.floor(this.profile.highestCompletedLevel ?? 0));
+    return Math.max(0, Math.floor(this.profile.highScore));
+  }
+
+  private formatLeaderboardValue(category: LeaderboardCategory, value: number): string {
+    if (category === 'match_levels') return `LVL ${formatCoins(value)}`;
+    if (category === 'total_coins') return `${formatCoins(value)}`;
+    return formatCoins(value);
+  }
+
+  public async openLeaderboardModal(category?: LeaderboardCategory): Promise<void> {
+    if (!this.callbacks.onOpenLeaderboard) return;
+    if (category) this.activeLeaderboardCategory = category;
+    this.syncLeaderboardTabs();
+    if (this.leaderboardOverlay) {
+      delete this.leaderboardOverlay.dataset.returnToHub;
+      delete this.leaderboardOverlay.dataset.returnToGameover;
+      if (!this.hubOverlay.classList.contains('hidden')) {
+        this.leaderboardOverlay.dataset.returnToHub = '1';
+        this.hubOverlay.classList.add('hidden');
+      } else if (!this.gameoverOverlay.classList.contains('hidden')) {
+        this.leaderboardOverlay.dataset.returnToGameover = '1';
+        this.gameoverOverlay.classList.add('hidden');
+      }
+      this.leaderboardOverlay.classList.remove('hidden');
+    }
+    await this.refreshLeaderboardEntries();
+  }
+
+  private async refreshLeaderboardEntries(): Promise<void> {
+    if (!this.callbacks.onOpenLeaderboard) return;
+    const category = this.activeLeaderboardCategory;
+    const meta = LEADERBOARD_META[category];
+    const reqId = ++this.leaderboardRequestSeq;
+
+    const listEl = document.getElementById('lb-content');
+    const podiumEl = document.getElementById('lb-podium');
+    const rankEl = document.getElementById('lb-player-rank');
+    const idEl = document.getElementById('lb-player-identity');
+    const localVal = this.getLocalLeaderboardValue(category);
+
+    if (rankEl) {
+      rankEl.textContent = `${meta.selfLabel}: ${this.formatLeaderboardValue(category, localVal)}`;
+    }
+    if (idEl) {
+      const label = this.callbacks.getPlayerIdentityLabel?.() ?? null;
+      if (label) {
+        idEl.textContent = label;
+        idEl.classList.remove('hidden');
+      } else {
+        idEl.textContent = '';
+        idEl.classList.add('hidden');
+      }
+    }
+    if (podiumEl) {
+      podiumEl.textContent = '';
+      podiumEl.classList.add('hidden');
+    }
+    if (listEl) {
+      listEl.textContent = '';
+      const loading = document.createElement('div');
+      loading.className = 'lb-status';
+      const spin = document.createElement('div');
+      spin.className = 'lb-spinner';
+      const text = document.createElement('div');
+      text.textContent = `Loading ${meta.title.toLowerCase()} leaderboard...`;
+      loading.appendChild(spin);
+      loading.appendChild(text);
+      listEl.appendChild(loading);
+    }
+
+    const res = await this.callbacks.onOpenLeaderboard(category);
+    if (reqId !== this.leaderboardRequestSeq) return; // Ignore stale response after fast tab switch
+
+    if (res === 'native') {
+      this.leaderboardOverlay?.classList.add('hidden');
+      if (this.leaderboardOverlay?.dataset.returnToHub === '1') {
+        delete this.leaderboardOverlay.dataset.returnToHub;
+        this.hubOverlay.classList.remove('hidden');
+      } else if (this.leaderboardOverlay?.dataset.returnToGameover === '1') {
+        delete this.leaderboardOverlay.dataset.returnToGameover;
+        this.gameoverOverlay.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (!listEl) return;
+    listEl.textContent = '';
+
+    if (!res.ok) {
+      const errDiv = document.createElement('div');
+      errDiv.className = res.errorKind === 'error' ? 'lb-status is-error' : 'lb-status';
+      errDiv.textContent = res.error ?? meta.unavailableMessage;
+      listEl.appendChild(errDiv);
+      return;
+    }
+
+    if (rankEl && res.playerRank) {
+      rankEl.textContent = `RANK #${res.playerRank} • ${meta.selfLabel} ${this.formatLeaderboardValue(category, localVal)}`;
+    }
+
+    if (res.entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'lb-status';
+      empty.textContent = meta.emptyMessage;
+      listEl.appendChild(empty);
+      return;
+    }
+
+    // Highlight Top 3 players in compact podium cards
+    const topThree = res.entries.slice(0, 3);
+    if (podiumEl && topThree.length > 0) {
+      podiumEl.textContent = '';
+      for (const entry of topThree) {
+        const card = document.createElement('div');
+        card.className = `lb-podium-card rank-${Math.min(3, Math.max(1, entry.rank))}`;
+        if (entry.isCurrentPlayer) card.classList.add('is-me');
+
+        const rk = document.createElement('div');
+        rk.className = 'lb-podium-rank';
+        rk.textContent = `#${entry.rank}`;
+
+        const nm = document.createElement('div');
+        nm.className = 'lb-podium-name';
+        nm.textContent = entry.name;
+
+        const sc = document.createElement('div');
+        sc.className = 'lb-podium-score';
+        sc.textContent = `${this.formatLeaderboardValue(category, entry.score)}`;
+
+        card.appendChild(rk);
+        card.appendChild(nm);
+        card.appendChild(sc);
+        podiumEl.appendChild(card);
+      }
+      podiumEl.classList.remove('hidden');
+    }
+
+    for (const entry of res.entries) {
+      const row = document.createElement('div');
+      row.className = 'lb-row';
+      if (entry.isCurrentPlayer) row.classList.add('is-me');
+      if (entry.rank === 1) row.classList.add('is-top1');
+      else if (entry.rank === 2) row.classList.add('is-top2');
+      else if (entry.rank === 3) row.classList.add('is-top3');
+
+      const rank = document.createElement('div');
+      rank.className = 'lb-rank';
+      rank.textContent = `#${entry.rank}`;
+
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'lb-name';
+      if (entry.photo) {
+        const img = document.createElement('img');
+        img.className = 'lb-avatar';
+        img.src = entry.photo;
+        img.alt = '';
+        nameWrap.appendChild(img);
+      }
+      const nameText = document.createElement('span');
+      nameText.textContent = entry.name;
+      nameWrap.appendChild(nameText);
+      if (entry.isCurrentPlayer) {
+        const you = document.createElement('span');
+        you.className = 'lb-you-tag';
+        you.textContent = 'YOU';
+        nameWrap.appendChild(you);
+      }
+
+      const score = document.createElement('div');
+      score.className = 'lb-score';
+      score.textContent = `${this.formatLeaderboardValue(category, entry.score)} ${category === 'match_levels' ? '' : meta.valueLabel}`.trim();
+
+      row.appendChild(rank);
+      row.appendChild(nameWrap);
+      row.appendChild(score);
+      listEl.appendChild(row);
+    }
+  }
+
   public setMutedDisplay(muted: boolean): void {
-    this.hudEls.muteBtn.textContent = muted ? 'SFX: OFF' : 'SFX: ON';
+    if (this.lastMutedRendered === muted) return;
+    this.lastMutedRendered = muted;
+
+    const btnIds = ['btn-mute', 'btn-hub-mute', 'btn-pause-mute', 'set-mute-toggle'];
+    for (const id of btnIds) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.classList.toggle('is-muted', muted);
+      btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      const iconHost = btn.querySelector('[data-sound-icon]');
+      if (iconHost) {
+        iconHost.innerHTML = muted ? SOUND_ICON_OFF_SVG : SOUND_ICON_ON_SVG;
+      }
+      const labelHost = btn.querySelector('[data-sound-label]');
+      if (labelHost) {
+        if (id === 'btn-pause-mute') {
+          labelHost.textContent = muted ? 'SOUND: OFF' : 'SOUND: ON';
+        } else {
+          labelHost.textContent = muted ? 'OFF' : 'ON';
+        }
+      }
+    }
   }
 
   public showLevelUpToast(level: number, boostSummary: string): void {
@@ -1430,6 +2115,13 @@ export class GameUI {
     document.getElementById('go-wave')!.textContent = `LVL ${summary.wave}`;
     document.getElementById('go-kills')!.textContent = String(summary.kills);
     document.getElementById('go-coins')!.textContent = `+${formatCoins(summary.coinsEarned)}`;
+    if (this.goReviveBtn) {
+      this.goReviveBtn.classList.remove('hidden');
+      const canRevive = Boolean(summary.canRevive);
+      this.goReviveBtn.disabled = !canRevive;
+      this.goReviveBtn.textContent = canRevive ? 'REVIVE - WATCH AD' : 'REVIVE USED';
+    }
+    if (this.goAdFeedback) this.goAdFeedback.textContent = '';
     this.gameoverOverlay.classList.remove('hidden');
   }
 
@@ -1472,8 +2164,9 @@ export class GameUI {
 
     els.autoBtn.textContent = snap.autoFire ? 'AUTO: ON' : 'AUTO: OFF';
     els.autoBtn.classList.toggle('active', snap.autoFire);
+    document.body.classList.toggle('autofire-off', !snap.autoFire);
 
-    els.muteBtn.textContent = snap.muted ? 'SFX: OFF' : 'SFX: ON';
+    this.setMutedDisplay(snap.muted);
 
     if (snap.boss) {
       els.bossWrap.classList.remove('hidden');

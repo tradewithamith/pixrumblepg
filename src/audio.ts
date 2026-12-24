@@ -54,6 +54,7 @@ export class GameAudio {
   private sfxVol = 0.65;
   private userMuted = false;
   private externalMuted = false;
+  private adMuted = false;
   private hiddenMuted = false;
   private readonly gestureAbort = new AbortController();
 
@@ -249,7 +250,7 @@ export class GameAudio {
   private applyEffectiveMute(): void {
     const effective = this.isMuted();
     if (this.mgr.isMuted() !== effective) {
-      this.mgr.setMuted(effective);
+      this.mgr.setMuted(effective, false);
     }
     if (this.htmlBgm) {
       this.htmlBgm.muted = effective;
@@ -373,16 +374,44 @@ export class GameAudio {
 
   public toggleMute(): boolean {
     this.userMuted = !this.userMuted;
+    this.mgr.setMuted(this.isMuted(), false);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('hyper_blitz_muted', this.userMuted ? '1' : '0');
+      }
+    } catch {
+      // Ignore storage errors
+    }
     this.applyEffectiveMute();
     return this.isMuted();
   }
 
+  public isUserMuted(): boolean {
+    return this.userMuted;
+  }
+
   /**
-   * Used by CrazyGames SDK muteAudio setting so it does not overwrite user preference.
+   * Used by Playgama Bridge audio state changes so platform mutes never overwrite user preference.
    */
   public setExternalMute(muted: boolean): void {
     this.externalMuted = muted;
     this.applyEffectiveMute();
+  }
+
+  /**
+   * Used while an interstitial or rewarded advertisement is displayed.
+   */
+  public setAdMuted(muted: boolean): void {
+    this.adMuted = muted;
+    this.applyEffectiveMute();
+    const ctx = this.mgr.context;
+    if (ctx) {
+      if (muted && ctx.state === 'running') {
+        void ctx.suspend().catch(() => {});
+      } else if (!muted && ctx.state === 'suspended' && !this.isMuted()) {
+        void ctx.resume().catch(() => {});
+      }
+    }
   }
 
   /**
@@ -402,7 +431,7 @@ export class GameAudio {
   }
 
   public isMuted(): boolean {
-    return this.userMuted || this.externalMuted || this.hiddenMuted;
+    return this.userMuted || this.externalMuted || this.adMuted || this.hiddenMuted;
   }
 
   public getStatus(): {
@@ -412,6 +441,7 @@ export class GameAudio {
     bgmRequested: boolean;
     bgmPlaying: boolean;
     muted: boolean;
+    userMuted: boolean;
     fallbackCount: number;
   } {
     const fallbackCount = this.fallbackKeys.size;
@@ -431,6 +461,7 @@ export class GameAudio {
       bgmRequested: this.bgmRequested,
       bgmPlaying,
       muted: this.isMuted(),
+      userMuted: this.userMuted,
       fallbackCount,
     };
   }
