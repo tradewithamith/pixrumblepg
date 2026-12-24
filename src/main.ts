@@ -14,7 +14,13 @@ import {
 } from './dailyReward';
 import { EconomyService } from './economy';
 import { playgama } from './playgama';
-import { loadPlayerProfile, savePlayerProfile } from './storage';
+import {
+  getLastProfileLoadDiagnostics,
+  loadMutePreference,
+  loadPlayerProfile,
+  saveMutePreference,
+  savePlayerProfile,
+} from './storage';
 import type {
   AvatarId,
   ClothesId,
@@ -32,9 +38,145 @@ import { GameUI } from './ui';
 import { Arena3D } from './world/Arena3D';
 
 async function bootstrap(): Promise<void> {
-  const profile: PlayerProfile = await loadPlayerProfile();
-  const gameAudio = new GameAudio(profile.settings.bgmVolume, profile.settings.sfxVolume);
-  void gameAudio.preload();
+  const container = document.getElementById('game-container')!;
+  let arena!: Arena3D;
+  let ui!: GameUI;
+  let gameAudio: GameAudio | null = null;
+  let reviveUsedThisRun = false;
+  let lastVictoryCoinsEarned = 0;
+  let lastVictoryBonusClaimed = false;
+  let dailyBoxInFlight = false;
+  let wasPlayingBeforeAd = false;
+  let pausedByPlatform = false;
+  let pausedByOrientation = false;
+  let platformPaused = false;
+  let orientationBlocked = false;
+  let adActive = false;
+  let pendingExternalMuted: boolean | null = null;
+
+  const rotateOverlay = document.getElementById('rotate-overlay');
+  const rotateLockBtn = document.getElementById('btn-rotate-lock') as HTMLButtonElement | null;
+  const rotateStatusEl = document.getElementById('rotate-lock-status');
+
+  const syncSuspendedAudio = () => {
+    gameAudio?.setAdMuted(platformPaused || adActive || orientationBlocked);
+  };
+
+  const applyOrientationState = () => {
+    const mobileOrTablet = playgama.isMobileOrTablet();
+    const isPortrait = mobileOrTablet && playgama.getOrientation() === 'portrait';
+    const wasBlocked = orientationBlocked;
+    orientationBlocked = isPortrait;
+
+    document.body.classList.toggle('portrait-blocked', isPortrait);
+    rotateOverlay?.classList.toggle('hidden', !isPortrait);
+    syncSuspendedAudio();
+
+    if (!arena) return;
+
+    if (isPortrait) {
+      arena.cancelTouchInputs();
+      if (arena.screenMode === 'playing') {
+        pausedByOrientation = true;
+        const paused = arena.togglePause();
+        ui?.setPaused(paused);
+      }
+      playgama.sendGameplayStopped();
+    } else if (wasBlocked && !isPortrait) {
+      if (!adActive && !platformPaused && pausedByOrientation && arena.screenMode === 'paused') {
+        pausedByOrientation = false;
+        const paused = arena.togglePause();
+        ui?.setPaused(paused);
+      }
+      arena.refreshTouchMode();
+      arena.resetFrameTimer();
+      if (gameAudio) ui?.setMutedDisplay(gameAudio.isMuted());
+    }
+  };
+
+  const syncPlatformUi = () => {
+    ui?.setPlatformCapabilities({
+      leaderboardVisible: playgama.canShowLeaderboardUI(),
+      rewardedSupported: playgama.isRewardedSupported(),
+    });
+  };
+
+  // 1. Initialize Playgama Bridge v2 FIRST so cloud storage is ready before gameplay/economy init
+  await playgama.init({
+    onAudioStateChange: (isEnabled) => {
+      if (!gameAudio) {
+        pendingExternalMuted = !isEnabled;
+        return;
+      }
+      gameAudio.setExternalMute(!isEnabled);
+      ui?.setMutedDisplay(gameAudio.isMuted());
+    },
+    onPauseStateChange: (isPaused) => {
+      platformPaused = isPaused;
+      syncSuspendedAudio();
+      if (!arena) return;
+      if (isPaused) {
+        if (arena.screenMode === 'playing') {
+          pausedByPlatform = true;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        playgama.sendGameplayStopped();
+      } else {
+        if (!adActive && !orientationBlocked && pausedByPlatform && arena.screenMode === 'paused') {
+          pausedByPlatform = false;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        arena.resetFrameTimer();
+        if (gameAudio) ui?.setMutedDisplay(gameAudio.isMuted());
+      }
+    },
+    onAdVisibilityChange: (isShowingAd) => {
+      adActive = isShowingAd;
+      syncSuspendedAudio();
+      if (!arena) return;
+      if (isShowingAd) {
+        if (arena.screenMode === 'playing') {
+          wasPlayingBeforeAd = true;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        playgama.sendGameplayStopped();
+      } else {
+        if (!platformPaused && !orientationBlocked && wasPlayingBeforeAd && arena.screenMode === 'paused') {
+          wasPlayingBeforeAd = false;
+          const paused = arena.togglePause();
+          ui?.setPaused(paused);
+        }
+        arena.resetFrameTimer();
+        if (gameAudio) ui?.setMutedDisplay(gameAudio.isMuted());
+      }
+    },
+    onOrientationChange: () => {
+      applyOrientationState();
+    },
+  });
+
+  // 2. Load player progress, mute preference, and leaderboard watermarks via Bridge Storage BEFORE init
+  const [profile, savedMuted] = await Promise.all([
+    loadPlayerProfile(),
+    loadMutePreference(),
+    playgama.hydrateLeaderboardWatermarksFromStorage(),
+  ]);
+
+  const audio = new GameAudio(profile.settings.bgmVolume, profile.settings.sfxVolume, {
+    initialMuted: savedMuted,
+    onUserMuteChange: (muted) => {
+      void saveMutePreference(muted);
+    },
+  });
+  gameAudio = audio;
+  if (pendingExternalMuted !== null) {
+    audio.setExternalMute(pendingExternalMuted);
+  }
+  syncSuspendedAudio();
+  void audio.preload();
 
   let coinSyncTimer: number | null = null;
   let pendingCoinBalance: number | null = null;
@@ -83,120 +225,8 @@ async function bootstrap(): Promise<void> {
         scheduleTotalCoinsSync(newBalance);
       }
     },
-    onPersist: (p) => savePlayerProfile(p),
-  });
-
-  const container = document.getElementById('game-container')!;
-  let arena!: Arena3D;
-  let ui!: GameUI;
-  let reviveUsedThisRun = false;
-  let lastVictoryCoinsEarned = 0;
-  let lastVictoryBonusClaimed = false;
-  let dailyBoxInFlight = false;
-  let wasPlayingBeforeAd = false;
-  let pausedByPlatform = false;
-  let pausedByOrientation = false;
-  let platformPaused = false;
-  let orientationBlocked = false;
-  let adActive = false;
-
-  const rotateOverlay = document.getElementById('rotate-overlay');
-  const rotateLockBtn = document.getElementById('btn-rotate-lock') as HTMLButtonElement | null;
-  const rotateStatusEl = document.getElementById('rotate-lock-status');
-
-  const syncSuspendedAudio = () => {
-    gameAudio.setAdMuted(platformPaused || adActive || orientationBlocked);
-  };
-
-  const applyOrientationState = () => {
-    const mobileOrTablet = playgama.isMobileOrTablet();
-    const isPortrait = mobileOrTablet && playgama.getOrientation() === 'portrait';
-    const wasBlocked = orientationBlocked;
-    orientationBlocked = isPortrait;
-
-    document.body.classList.toggle('portrait-blocked', isPortrait);
-    rotateOverlay?.classList.toggle('hidden', !isPortrait);
-    syncSuspendedAudio();
-
-    if (!arena) return;
-
-    if (isPortrait) {
-      arena.cancelTouchInputs();
-      if (arena.screenMode === 'playing') {
-        pausedByOrientation = true;
-        const paused = arena.togglePause();
-        ui?.setPaused(paused);
-      }
-      playgama.sendGameplayStopped();
-    } else if (wasBlocked && !isPortrait) {
-      if (!adActive && !platformPaused && pausedByOrientation && arena.screenMode === 'paused') {
-        pausedByOrientation = false;
-        const paused = arena.togglePause();
-        ui?.setPaused(paused);
-      }
-      arena.refreshTouchMode();
-      arena.resetFrameTimer();
-      ui?.setMutedDisplay(gameAudio.isMuted());
-    }
-  };
-
-  const syncPlatformUi = () => {
-    ui?.setPlatformCapabilities({
-      leaderboardVisible: playgama.canShowLeaderboardUI(),
-      rewardedSupported: playgama.isRewardedSupported(),
-    });
-  };
-
-  // Initialize Playgama Bridge v2 (safe fallback in standalone browsers)
-  const sdkInitPromise = playgama.init({
-    onAudioStateChange: (isEnabled) => {
-      gameAudio.setExternalMute(!isEnabled);
-      ui?.setMutedDisplay(gameAudio.isMuted());
-    },
-    onPauseStateChange: (isPaused) => {
-      if (!arena) return;
-      platformPaused = isPaused;
-      syncSuspendedAudio();
-      if (isPaused) {
-        if (arena.screenMode === 'playing') {
-          pausedByPlatform = true;
-          const paused = arena.togglePause();
-          ui?.setPaused(paused);
-        }
-        playgama.sendGameplayStopped();
-      } else {
-        if (!adActive && !orientationBlocked && pausedByPlatform && arena.screenMode === 'paused') {
-          pausedByPlatform = false;
-          const paused = arena.togglePause();
-          ui?.setPaused(paused);
-        }
-        arena.resetFrameTimer();
-        ui?.setMutedDisplay(gameAudio.isMuted());
-      }
-    },
-    onAdVisibilityChange: (isShowingAd) => {
-      if (!arena) return;
-      adActive = isShowingAd;
-      syncSuspendedAudio();
-      if (isShowingAd) {
-        if (arena.screenMode === 'playing') {
-          wasPlayingBeforeAd = true;
-          const paused = arena.togglePause();
-          ui?.setPaused(paused);
-        }
-        playgama.sendGameplayStopped();
-      } else {
-        if (!platformPaused && !orientationBlocked && wasPlayingBeforeAd && arena.screenMode === 'paused') {
-          wasPlayingBeforeAd = false;
-          const paused = arena.togglePause();
-          ui?.setPaused(paused);
-        }
-        arena.resetFrameTimer();
-        ui?.setMutedDisplay(gameAudio.isMuted());
-      }
-    },
-    onOrientationChange: () => {
-      applyOrientationState();
+    onPersist: (p) => {
+      void savePlayerProfile(p, { reason: 'user' });
     },
   });
 
@@ -206,7 +236,7 @@ async function bootstrap(): Promise<void> {
       void playgama.requestLandscapeOrientation();
     }
     const launch = () => {
-      gameAudio.unlockAndPlayBgm();
+      audio.unlockAndPlayBgm();
       reviveUsedThisRun = false;
       lastVictoryBonusClaimed = false;
       playgama.hideBanner();
@@ -273,14 +303,14 @@ async function bootstrap(): Promise<void> {
 
   ui = new GameUI(profile, {
     onProfileChange: (p, healDelta = false) => {
-      savePlayerProfile(p);
+      void savePlayerProfile(p, { reason: 'user' });
       arena?.syncProfileStatsToRun(healDelta);
       ui.renderHub(p);
     },
     onSettingsChange: (p) => {
-      gameAudio.setBgmVolume(p.settings.bgmVolume);
-      gameAudio.setSfxVolume(p.settings.sfxVolume);
-      savePlayerProfile(p);
+      audio.setBgmVolume(p.settings.bgmVolume);
+      audio.setSfxVolume(p.settings.sfxVolume);
+      void savePlayerProfile(p, { reason: 'user' });
       arena?.applySettings();
     },
     onStartRun: () => startRun(!document.getElementById('gameover-overlay')?.classList.contains('hidden')),
@@ -288,13 +318,13 @@ async function bootstrap(): Promise<void> {
     onToggleAutoFire: () => {
       profile.settings.autoFire = !profile.settings.autoFire;
       profile.autoFire = profile.settings.autoFire;
-      savePlayerProfile(profile);
+      void savePlayerProfile(profile, { reason: 'user' });
     },
     onToggleCameraMode: () => {
       arena.toggleCameraMode();
     },
     onToggleMute: () => {
-      const muted = gameAudio.toggleMute();
+      const muted = audio.toggleMute();
       ui.setMutedDisplay(muted);
     },
     onTogglePause: togglePause,
@@ -335,7 +365,7 @@ async function bootstrap(): Promise<void> {
         const before = profile.coins;
         economy.grantCoins(profile, coinsToGrant, 'rewarded_ad');
         const bonus = Math.max(0, profile.coins - before);
-        savePlayerProfile(profile);
+        await savePlayerProfile(profile, { reason: 'user' });
         ui.renderHub(profile);
         return { status: 'rewarded', bonusCoins: bonus };
       }
@@ -362,7 +392,7 @@ async function bootstrap(): Promise<void> {
         profile.dailyRewardLastClaimDate = getUtcDateKey();
         profile.dailyRewardLastAmount = tier.amount;
         economy.grantCoins(profile, tier.amount, 'daily_mystery_box');
-        savePlayerProfile(profile);
+        await savePlayerProfile(profile, { reason: 'user' });
         return { status: 'rewarded', tier, index };
       } finally {
         dailyBoxInFlight = false;
@@ -373,19 +403,19 @@ async function bootstrap(): Promise<void> {
     },
     onPlayDailyBoxSfx: (event, progress = 0) => {
       if (event === 'open') {
-        gameAudio.playSfx('ui', { volume: 0.65, rate: 1.15, jitter: 0 });
+        audio.playSfx('ui', { volume: 0.65, rate: 1.15, jitter: 0 });
       } else if (event === 'tick') {
         const rate = 0.85 + Math.min(1, Math.max(0, progress)) * 0.55;
-        gameAudio.playSfx('ui', { volume: 0.34, rate, jitter: 0.02 });
+        audio.playSfx('ui', { volume: 0.34, rate, jitter: 0.02 });
       } else if (event === 'reveal') {
-        gameAudio.playSfx('levelup', { volume: 0.72, rate: 1.0, jitter: 0 });
+        audio.playSfx('levelup', { volume: 0.72, rate: 1.0, jitter: 0 });
       } else if (event === 'jackpot') {
-        gameAudio.playSfx('levelup', { volume: 0.85, rate: 1.12, jitter: 0 });
+        audio.playSfx('levelup', { volume: 0.85, rate: 1.12, jitter: 0 });
         window.setTimeout(() => {
-          gameAudio.playSfx('coin', { volume: 0.8, rate: 1.18, jitter: 0.04 });
+          audio.playSfx('coin', { volume: 0.8, rate: 1.18, jitter: 0.04 });
         }, 160);
       } else if (event === 'collect') {
-        gameAudio.playSfx('coin', { volume: 0.85, rate: 1.05, jitter: 0.02 });
+        audio.playSfx('coin', { volume: 0.85, rate: 1.05, jitter: 0.02 });
       }
     },
     onBuyWeapon: (wid: WeaponId) => {
@@ -395,7 +425,7 @@ async function bootstrap(): Promise<void> {
         arena.applyPlayerCosmetics();
       });
       if (res.ok) {
-        gameAudio.playSfx('levelup', { volume: 0.65 });
+        audio.playSfx('levelup', { volume: 0.65 });
         ui.renderHub(profile);
       }
       return res;
@@ -406,7 +436,7 @@ async function bootstrap(): Promise<void> {
         arena.grantShopSkill(sid);
       });
       if (res.ok) {
-        gameAudio.playSfx('levelup', { volume: 0.65 });
+        audio.playSfx('levelup', { volume: 0.65 });
         ui.renderHub(profile);
       }
       return res;
@@ -416,7 +446,7 @@ async function bootstrap(): Promise<void> {
         arena.syncProfileStatsToRun(pid === 'hp');
       });
       if (res.ok) {
-        gameAudio.playSfx('levelup', { volume: 0.65 });
+        audio.playSfx('levelup', { volume: 0.65 });
         ui.renderHub(profile);
       }
       return res;
@@ -426,7 +456,7 @@ async function bootstrap(): Promise<void> {
         arena.syncProfileStatsToRun(false);
       });
       if (res.ok) {
-        gameAudio.playSfx('levelup', { volume: 0.7 });
+        audio.playSfx('levelup', { volume: 0.7 });
         ui.renderHub(profile);
       }
       return res;
@@ -440,7 +470,7 @@ async function bootstrap(): Promise<void> {
         profile.avatarId = avId;
         savePlayerProfile(profile);
         arena.syncProfileStatsToRun(false);
-        gameAudio.playSfx('levelup', { volume: 0.6 });
+        audio.playSfx('levelup', { volume: 0.6 });
         return { ok: true, spent: 0, action: 'equipped', message: `Equipped ${AVATARS[avId].name}!` };
       }
       if (kind === 'palette') {
@@ -451,7 +481,7 @@ async function bootstrap(): Promise<void> {
           arena.applyPlayerCosmetics();
         });
         if (res.ok) {
-          gameAudio.playSfx('levelup', { volume: 0.6 });
+          audio.playSfx('levelup', { volume: 0.6 });
           ui.renderHub(profile);
         }
         return res;
@@ -464,7 +494,7 @@ async function bootstrap(): Promise<void> {
           arena.applyPlayerCosmetics();
         });
         if (res.ok) {
-          gameAudio.playSfx('levelup', { volume: 0.6 });
+          audio.playSfx('levelup', { volume: 0.6 });
           ui.renderHub(profile);
         }
         return res;
@@ -477,7 +507,7 @@ async function bootstrap(): Promise<void> {
           arena.applyPlayerCosmetics();
         });
         if (res.ok) {
-          gameAudio.playSfx('levelup', { volume: 0.6 });
+          audio.playSfx('levelup', { volume: 0.6 });
           ui.renderHub(profile);
         }
         return res;
@@ -489,7 +519,7 @@ async function bootstrap(): Promise<void> {
         arena.applyPlayerCosmetics();
       });
       if (res.ok) {
-        gameAudio.playSfx('levelup', { volume: 0.6 });
+        audio.playSfx('levelup', { volume: 0.6 });
         ui.renderHub(profile);
       }
       return res;
@@ -517,36 +547,28 @@ async function bootstrap(): Promise<void> {
       arena.setManualFire(active);
     },
     onPlayUiClick: () => {
-      gameAudio.unlockAndPlayBgm();
-      gameAudio.playSfx('ui', { volume: 0.5 });
+      audio.unlockAndPlayBgm();
+      audio.playSfx('ui', { volume: 0.5 });
     },
     getRunWeaponLevels: () => arena?.getWeaponLevels() ?? {},
     getRunSkillLevels: () =>
       arena?.getSkillLevels() ?? { nova: 1, blades: 0, strike: 0, meteor: 0 },
   });
 
-  // Sync saved sound state immediately across all screens/icons
-  ui.setMutedDisplay(gameAudio.isMuted());
-
-  void sdkInitPromise.then(() => {
-    syncPlatformUi();
-    ui.setMutedDisplay(gameAudio.isMuted());
-    arena?.refreshTouchMode();
-    applyOrientationState();
-  });
+  // Sync saved sound state and platform capabilities immediately
+  syncPlatformUi();
+  ui.setMutedDisplay(audio.isMuted());
 
   arena = new Arena3D(container, {
-    audio: gameAudio,
+    audio,
     getProfile: () => profile,
     onSceneReady: () => {
-      void sdkInitPromise.finally(() => {
-        syncPlatformUi();
-        playgama.sendGameReady();
-        syncLeaderboards();
-        if (arena.screenMode === 'title') {
-          playgama.showBanner('bottom', 'main_menu');
-        }
-      });
+      syncPlatformUi();
+      playgama.sendGameReady();
+      syncLeaderboards();
+      if (arena.screenMode === 'title') {
+        playgama.showBanner('bottom', 'main_menu');
+      }
       ui.setSceneReady();
       ui.maybeShowFirstTimeTutorial();
     },
@@ -575,13 +597,13 @@ async function bootstrap(): Promise<void> {
     onLevelVictory: (summary) => {
       lastVictoryCoinsEarned = summary.levelCoinsEarned;
       lastVictoryBonusClaimed = false;
-      savePlayerProfile(profile);
+      void savePlayerProfile(profile, { reason: 'user' });
       playgama.sendLevelCompleted(summary.clearedLevel);
       syncLeaderboards();
       ui.showVictory(summary);
     },
     onGameOver: (summary) => {
-      savePlayerProfile(profile);
+      void savePlayerProfile(profile, { reason: 'user' });
       syncLeaderboards();
       ui.showGameOver({
         ...summary,
@@ -595,18 +617,19 @@ async function bootstrap(): Promise<void> {
   // Pause gameplay, silence audio, and stop Playgama gameplay tracking on tab/app backgrounding
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      gameAudio.setVisibilityMuted(true);
+      audio.setVisibilityMuted(true);
       flushTotalCoinsSync();
+      void savePlayerProfile(profile, { reason: 'autosave' });
       if (arena.screenMode === 'playing' && !orientationBlocked) {
         togglePause();
       } else {
         playgama.sendGameplayStopped();
       }
     } else {
-      gameAudio.setVisibilityMuted(false);
+      audio.setVisibilityMuted(false);
       arena.resetFrameTimer();
       applyOrientationState();
-      ui.setMutedDisplay(gameAudio.isMuted());
+      ui.setMutedDisplay(audio.isMuted());
     }
   });
 
@@ -633,7 +656,10 @@ async function bootstrap(): Promise<void> {
 
   applyOrientationState();
 
-  registerAutoSave(() => ({ hyper_blitz_profile_v1: profile }), { intervalMs: 15000 });
+  registerAutoSave(() => ({ hyper_blitz_profile_v1: profile }), {
+    intervalMs: 15000,
+    onFlush: () => savePlayerProfile(profile, { reason: 'autosave' }),
+  });
 
   window.game = {
     get state() {
@@ -677,8 +703,11 @@ async function bootstrap(): Promise<void> {
     isTutorialOpen: () => ui.isTutorialOpen(),
     tutorialStep: () => ui.getTutorialStep(),
     openTutorial: () => ui.openTutorial(true),
-    getAudioStatus: () => gameAudio.getStatus(),
-    getPlatformStatus: () => ({ ...playgama.getStatus() }),
+    getAudioStatus: () => audio.getStatus(),
+    getPlatformStatus: () => ({
+      ...playgama.getStatus(),
+      storageDiagnostics: getLastProfileLoadDiagnostics(),
+    }),
   };
 }
 

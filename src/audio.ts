@@ -57,19 +57,26 @@ export class GameAudio {
   private adMuted = false;
   private hiddenMuted = false;
   private readonly gestureAbort = new AbortController();
+  private readonly onUserMuteChange?: (muted: boolean) => void;
 
-  constructor(bgmVolume = 0.34, sfxVolume = 0.65) {
+  constructor(
+    bgmVolume = 0.34,
+    sfxVolume = 0.65,
+    options?: { initialMuted?: boolean; onUserMuteChange?: (muted: boolean) => void },
+  ) {
     this.bgmVol = clamp01(bgmVolume);
     this.sfxVol = clamp01(sfxVolume);
     this.isFileProtocol = detectFileProtocol();
+    this.onUserMuteChange = options?.onUserMuteChange;
+    const initialMuted = Boolean(options?.initialMuted);
 
     this.mgr = createAudio({
       bgmVolume: this.bgmVol,
       sfxVolume: this.sfxVol,
-      muteStorageKey: 'hyper_blitz_muted',
+      initialMuted,
       defaultSfxMinGapMs: SFX_MIN_GAP_MS,
     });
-    this.userMuted = this.mgr.isMuted();
+    this.userMuted = initialMuted;
 
     // On file:// protocol, fetch() is blocked by browser CORS policies.
     // Route all tracks directly to HTMLAudioElement to avoid CORS errors.
@@ -375,13 +382,7 @@ export class GameAudio {
   public toggleMute(): boolean {
     this.userMuted = !this.userMuted;
     this.mgr.setMuted(this.isMuted(), false);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('hyper_blitz_muted', this.userMuted ? '1' : '0');
-      }
-    } catch {
-      // Ignore storage errors
-    }
+    this.onUserMuteChange?.(this.userMuted);
     this.applyEffectiveMute();
     return this.isMuted();
   }

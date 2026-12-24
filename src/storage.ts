@@ -1,4 +1,4 @@
-import { loadState, saveState } from '@pillowfort/web-kit/platform';
+import { loadStateDetailed, saveState } from '@pillowfort/web-kit/platform';
 import {
   AVATARS,
   CLOTHES_STYLES,
@@ -14,6 +14,7 @@ import {
   WEAPONS,
 } from './config';
 import { isValidDateKey } from './dailyReward';
+import { playgama } from './playgama';
 import type {
   AvatarId,
   ClothesId,
@@ -27,7 +28,51 @@ import type {
   WeaponId,
 } from './types';
 
-const PROFILE_KEY = 'hyper_blitz_profile_v1';
+export const PROFILE_KEY = 'hyper_blitz_profile_v1';
+export const MUTE_KEY = 'hyper_blitz_muted';
+
+const SAVE_RETRY_DELAYS_MS = [350, 1000];
+
+export type SaveReason = 'user' | 'autosave' | 'migration';
+
+export interface ProfileLoadDiagnostics {
+  status: 'cloud_loaded' | 'empty_default' | 'migrated_legacy' | 'read_failed_fallback';
+  source: 'platform_internal' | 'local_storage' | 'standalone_fallback';
+  error?: string;
+}
+
+let cloudReadFailed = false;
+let lastLoadDiagnostics: ProfileLoadDiagnostics = {
+  status: 'empty_default',
+  source: 'standalone_fallback',
+};
+
+let writeInFlight = false;
+let pendingWrite: {
+  snapshot: PlayerProfile;
+  reason: SaveReason;
+  resolvers: Array<(ok: boolean) => void>;
+} | null = null;
+let muteWriteChain: Promise<boolean> = Promise.resolve(true);
+
+export function getLastProfileLoadDiagnostics(): ProfileLoadDiagnostics {
+  return { ...lastLoadDiagnostics };
+}
+
+export function resetStorageRuntimeStateForTest(): void {
+  cloudReadFailed = false;
+  writeInFlight = false;
+  pendingWrite = null;
+  muteWriteChain = Promise.resolve(true);
+  lastLoadDiagnostics = {
+    status: 'empty_default',
+    source: 'standalone_fallback',
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function uniqueValid<T extends string>(arr: unknown, validMap: Record<T, unknown>, defaults: T[]): T[] {
   const set = new Set<T>(defaults);
@@ -49,13 +94,15 @@ function cloneDefaultProfile(): PlayerProfile {
   }
 }
 
-export async function loadPlayerProfile(): Promise<PlayerProfile> {
-  let raw: Partial<PlayerProfile> | null = null;
+function cloneProfile(profile: PlayerProfile): PlayerProfile {
   try {
-    raw = await loadState<Partial<PlayerProfile> | null>(PROFILE_KEY, null);
+    return structuredClone(profile);
   } catch {
-    return cloneDefaultProfile();
+    return JSON.parse(JSON.stringify(profile)) as PlayerProfile;
   }
+}
+
+export function sanitizeProfile(raw: Partial<PlayerProfile> | null | undefined): PlayerProfile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return cloneDefaultProfile();
   }
@@ -92,7 +139,7 @@ export async function loadPlayerProfile(): Promise<PlayerProfile> {
   const unlockedCosmetics = uniqueValid<CosmeticId>(
     raw.unlockedCosmetics,
     COSMETIC_ITEMS,
-    DEFAULT_PROFILE.unlockedCosmetics
+    DEFAULT_PROFILE.unlockedCosmetics,
   );
   if (!unlockedCosmetics.includes(cosmeticId)) unlockedCosmetics.push(cosmeticId);
 
@@ -212,10 +259,197 @@ export async function loadPlayerProfile(): Promise<PlayerProfile> {
   };
 }
 
-export function savePlayerProfile(profile: PlayerProfile): void {
-  try {
-    void saveState(PROFILE_KEY, profile).catch(() => {});
-  } catch {
-    // Ignore storage write errors in restricted iframes or private browsing
+/**
+ * Safely merges a remote cloud profile with a local pending profile after a transient read failure
+ * so a delayed cloud read can never wipe higher progression, unlocks, or daily reward claims.
+ */
+function mergeSafely(remote: PlayerProfile, local: PlayerProfile): PlayerProfile {
+  const skillLevels = { ...remote.skillLevels };
+  for (const key of Object.keys(SKILLS) as SkillId[]) {
+    skillLevels[key] = Math.max(remote.skillLevels[key] ?? 0, local.skillLevels[key] ?? 0);
   }
+  const powerLevels = { ...remote.powerLevels };
+  for (const key of Object.keys(POWER_UPGRADES) as PowerUpgradeId[]) {
+    powerLevels[key] = Math.max(remote.powerLevels[key] ?? 0, local.powerLevels[key] ?? 0);
+  }
+
+  let dailyDate = remote.dailyRewardLastClaimDate;
+  let dailyAmount = remote.dailyRewardLastAmount;
+  if (local.dailyRewardLastClaimDate && (!dailyDate || local.dailyRewardLastClaimDate > dailyDate)) {
+    dailyDate = local.dailyRewardLastClaimDate;
+    dailyAmount = local.dailyRewardLastAmount;
+  }
+
+  return {
+    ...local,
+    tutorialCompleted: remote.tutorialCompleted || local.tutorialCompleted,
+    coins: Math.max(remote.coins, local.coins),
+    highScore: Math.max(remote.highScore, local.highScore),
+    bestWave: Math.max(remote.bestWave, local.bestWave),
+    highestCompletedLevel: Math.max(remote.highestCompletedLevel, local.highestCompletedLevel),
+    skinTier: Math.max(remote.skinTier, local.skinTier),
+    unlockedSkins: Array.from(new Set([...remote.unlockedSkins, ...local.unlockedSkins])),
+    unlockedWeapons: Array.from(new Set([...remote.unlockedWeapons, ...local.unlockedWeapons])),
+    unlockedSkills: Array.from(new Set([...remote.unlockedSkills, ...local.unlockedSkills])),
+    unlockedHairs: Array.from(new Set([...remote.unlockedHairs, ...local.unlockedHairs])),
+    unlockedClothes: Array.from(new Set([...remote.unlockedClothes, ...local.unlockedClothes])),
+    unlockedCosmetics: Array.from(new Set([...remote.unlockedCosmetics, ...local.unlockedCosmetics])),
+    unlockedPalettes: Array.from(new Set([...remote.unlockedPalettes, ...local.unlockedPalettes])),
+    skillLevels,
+    powerLevels,
+    dailyRewardLastClaimDate: dailyDate,
+    dailyRewardLastAmount: dailyAmount,
+  };
+}
+
+function readLegacyLocalProfile(): PlayerProfile | null {
+  const rawStr = playgama.readLegacyLocalValue(PROFILE_KEY);
+  if (!rawStr) return null;
+  try {
+    const parsed = JSON.parse(rawStr) as Partial<PlayerProfile> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return sanitizeProfile(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export async function loadPlayerProfile(): Promise<PlayerProfile> {
+  const res = await loadStateDetailed<Partial<PlayerProfile>>(PROFILE_KEY);
+
+  // Case 1: Valid save loaded from active Bridge storage (or standalone fallback)
+  if (res.ok && res.found && res.value !== null) {
+    cloudReadFailed = false;
+    lastLoadDiagnostics = { status: 'cloud_loaded', source: res.source };
+    return sanitizeProfile(res.value);
+  }
+
+  // Case 2: Storage reachable, but empty — safely migrate legacy localStorage if present
+  if (res.ok && !res.found) {
+    cloudReadFailed = false;
+    if (res.source !== 'standalone_fallback') {
+      const legacy = readLegacyLocalProfile();
+      if (legacy) {
+        const migrated = await savePlayerProfile(legacy, { reason: 'migration' });
+        lastLoadDiagnostics = {
+          status: migrated ? 'migrated_legacy' : 'read_failed_fallback',
+          source: res.source,
+          error: migrated ? undefined : 'Legacy save loaded in memory; cloud migration write will retry on next save',
+        };
+        return legacy;
+      }
+    }
+    lastLoadDiagnostics = { status: 'empty_default', source: res.source };
+    return cloneDefaultProfile();
+  }
+
+  // Case 3: Storage read failed / timed out / malformed — NEVER overwrite valid cloud save with defaults!
+  cloudReadFailed = true;
+  lastLoadDiagnostics = {
+    status: 'read_failed_fallback',
+    source: res.source,
+    error: res.error,
+  };
+  const legacyFallback = readLegacyLocalProfile();
+  return legacyFallback ?? cloneDefaultProfile();
+}
+
+async function writeWithRetry(snapshot: PlayerProfile): Promise<boolean> {
+  for (let attempt = 0; attempt <= SAVE_RETRY_DELAYS_MS.length; attempt++) {
+    const ok = await saveState(PROFILE_KEY, snapshot);
+    if (ok) return true;
+    if (attempt < SAVE_RETRY_DELAYS_MS.length) {
+      await sleep(SAVE_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+  return false;
+}
+
+async function drainWriteQueue(): Promise<void> {
+  if (writeInFlight) return;
+  writeInFlight = true;
+  try {
+    while (pendingWrite) {
+      const job = pendingWrite;
+      pendingWrite = null;
+
+      // Never allow background autosaves to overwrite an unread cloud save
+      if (cloudReadFailed && job.reason === 'autosave') {
+        for (const resolve of job.resolvers) resolve(false);
+        continue;
+      }
+
+      let toPersist = job.snapshot;
+
+      // Before an explicit user-triggered write after a read failure, reconcile once with cloud
+      if (cloudReadFailed && job.reason === 'user') {
+        const recheck = await loadStateDetailed<Partial<PlayerProfile>>(PROFILE_KEY);
+        if (!recheck.ok) {
+          // Cloud still unreachable — abort write so we never clobber a valid remote save
+          for (const resolve of job.resolvers) resolve(false);
+          continue;
+        }
+        cloudReadFailed = false;
+        if (recheck.found && recheck.value !== null) {
+          toPersist = mergeSafely(sanitizeProfile(recheck.value), toPersist);
+        }
+      }
+
+      const ok = await writeWithRetry(toPersist);
+      for (const resolve of job.resolvers) resolve(ok);
+    }
+  } finally {
+    writeInFlight = false;
+  }
+}
+
+export function savePlayerProfile(
+  profile: PlayerProfile,
+  options?: { reason?: SaveReason },
+): Promise<boolean> {
+  const reason: SaveReason = options?.reason ?? 'user';
+  const snapshot = cloneProfile(profile);
+
+  return new Promise<boolean>((resolve) => {
+    if (pendingWrite) {
+      // Coalesce rapid updates: keep latest snapshot, upgrade reason if a user write arrives
+      pendingWrite.snapshot = snapshot;
+      if (reason === 'user' || pendingWrite.reason === 'autosave') {
+        pendingWrite.reason = reason;
+      }
+      pendingWrite.resolvers.push(resolve);
+    } else {
+      pendingWrite = {
+        snapshot,
+        reason,
+        resolvers: [resolve],
+      };
+    }
+    void drainWriteQueue();
+  });
+}
+
+export async function loadMutePreference(): Promise<boolean> {
+  const res = await playgama.getStorageValues([MUTE_KEY]);
+  if (res.ok && res.values[0] !== null) {
+    return res.values[0] === '1' || res.values[0] === 'true';
+  }
+  if (res.ok && res.values[0] === null && res.source !== 'standalone_fallback') {
+    const legacy = playgama.readLegacyLocalValue(MUTE_KEY);
+    if (legacy === '1' || legacy === '0') {
+      const muted = legacy === '1';
+      await saveMutePreference(muted);
+      return muted;
+    }
+  }
+  return false;
+}
+
+export function saveMutePreference(muted: boolean): Promise<boolean> {
+  const next = muteWriteChain.then(async () => {
+    const res = await playgama.setStorageValues([MUTE_KEY], [muted ? '1' : '0']);
+    return res.ok;
+  });
+  muteWriteChain = next.catch(() => false);
+  return muteWriteChain;
 }

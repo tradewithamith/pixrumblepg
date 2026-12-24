@@ -2,6 +2,7 @@ export interface AudioManagerOptions {
   bgmVolume?: number;
   sfxVolume?: number;
   muteStorageKey?: string;
+  initialMuted?: boolean;
   defaultSfxMinGapMs?: number;
 }
 
@@ -42,17 +43,9 @@ function clamp01(v: number): number {
 export function createAudio(options: AudioManagerOptions = {}): AudioManager {
   let bgmVol = clamp01(options.bgmVolume ?? 0.35);
   let sfxVol = clamp01(options.sfxVolume ?? 0.65);
-  const muteStorageKey = options.muteStorageKey;
   const minGapMs = options.defaultSfxMinGapMs ?? 32;
 
-  let muted = false;
-  if (muteStorageKey && typeof localStorage !== 'undefined') {
-    try {
-      muted = localStorage.getItem(muteStorageKey) === '1';
-    } catch {
-      muted = false;
-    }
-  }
+  let muted = Boolean(options.initialMuted);
 
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
@@ -208,16 +201,9 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
     isMuted(): boolean {
       return muted;
     },
-    setMuted(nextMuted: boolean, persist = false): void {
+    setMuted(nextMuted: boolean, _persist = false): void {
       muted = Boolean(nextMuted);
       if (masterGain) masterGain.gain.value = muted ? 0 : 1;
-      if (persist && muteStorageKey && typeof localStorage !== 'undefined') {
-        try {
-          localStorage.setItem(muteStorageKey, muted ? '1' : '0');
-        } catch {
-          // Ignore storage errors
-        }
-      }
     },
     dispose(): void {
       disposed = true;
