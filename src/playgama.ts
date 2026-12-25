@@ -57,6 +57,13 @@ export interface PlaygamaPlayerIdentity {
   name: string | null;
   photo: string | null;
   isAuthorized: boolean;
+  isAuthorizationSupported: boolean;
+}
+
+export interface PlaygamaAuthResult {
+  status: 'authorized' | 'already_authorized' | 'cancelled' | 'failed' | 'unavailable';
+  identity: PlaygamaPlayerIdentity;
+  error?: string;
 }
 
 interface RawLeaderboardEntry {
@@ -106,6 +113,8 @@ interface RawBridge {
     publicName?: string;
     photos?: string[];
     isAuthorized?: boolean;
+    isAuthorizationSupported?: boolean;
+    authorize?: (options?: Record<string, unknown>) => Promise<void> | void;
   };
   advertisement?: {
     isBannerSupported?: boolean;
@@ -158,6 +167,7 @@ export interface PlaygamaCallbacks {
   onAdVisibilityChange?: (isShowingAd: boolean) => void;
   onBannerStateChange?: (state: string) => void;
   onOrientationChange?: (orientation: PlaygamaOrientation) => void;
+  onAuthStateChange?: (identity: PlaygamaPlayerIdentity) => void;
 }
 
 export interface PlaygamaStatus {
@@ -171,6 +181,9 @@ export interface PlaygamaStatus {
   interstitialSupported: boolean;
   rewardedSupported: boolean;
   bannerSupported: boolean;
+  authorizationSupported: boolean;
+  isAuthorized: boolean;
+  authInFlight: boolean;
   leaderboardType: PlaygamaLeaderboardType;
   adInFlight: boolean;
   interstitialCooldownRemainingMs: number;
@@ -196,6 +209,7 @@ export class PlaygamaBridgeService {
   private gameReadySent = false;
   private gameplayActive = false;
   private adInFlight = false;
+  private authInFlight = false;
   private bannerRequested = false;
   private lastInterstitialAt = 0;
   private lastSubmittedScores: Record<LeaderboardCategory, number> = {
@@ -451,8 +465,8 @@ export class PlaygamaBridgeService {
     return changed;
   }
 
-  public async hydrateLeaderboardWatermarksFromStorage(): Promise<void> {
-    if (this.watermarksHydrated && this.getStorageType() !== 'standalone_fallback') return;
+  public async hydrateLeaderboardWatermarksFromStorage(force = false): Promise<void> {
+    if (!force && this.watermarksHydrated && this.getStorageType() !== 'standalone_fallback') return;
     const res = await this.getStorageValues([LAST_SCORES_KEY_V2, LAST_SCORE_KEY_LEGACY]);
     if (!res.ok) return;
 
@@ -893,9 +907,30 @@ export class PlaygamaBridgeService {
     }
   }
 
+  public isAuthorizationSupported(): boolean {
+    if (!this.isAvailable()) return false;
+    const p = this.bridge?.player;
+    return Boolean(p?.isAuthorizationSupported) && typeof p?.authorize === 'function';
+  }
+
+  public isPlayerAuthorized(): boolean {
+    if (!this.isAvailable()) return false;
+    return Boolean(this.bridge?.player?.isAuthorized);
+  }
+
+  public canShowSignInOption(): boolean {
+    return this.isAuthorizationSupported() && !this.isPlayerAuthorized();
+  }
+
   public getPlayerIdentity(): PlaygamaPlayerIdentity {
     if (!this.isAvailable()) {
-      return { id: null, name: null, photo: null, isAuthorized: false };
+      return {
+        id: null,
+        name: null,
+        photo: null,
+        isAuthorized: false,
+        isAuthorizationSupported: false,
+      };
     }
     const p = this.bridge?.player;
     const rawId = p?.id !== undefined && p?.id !== null && String(p.id).trim() !== '' ? String(p.id) : null;
@@ -908,7 +943,69 @@ export class PlaygamaBridgeService {
       name: rawName || null,
       photo: rawPhoto,
       isAuthorized: Boolean(p?.isAuthorized),
+      isAuthorizationSupported: Boolean(p?.isAuthorizationSupported) && typeof p?.authorize === 'function',
     };
+  }
+
+  /**
+   * Calls the official Playgama Bridge v2 `bridge.player.authorize({})` directly
+   * inside the user's click handler call stack without awaiting anything beforehand.
+   */
+  public async authorizePlayer(): Promise<PlaygamaAuthResult> {
+    if (!this.isAuthorizationSupported()) {
+      return { status: 'unavailable', identity: this.getPlayerIdentity() };
+    }
+    if (this.isPlayerAuthorized()) {
+      return { status: 'already_authorized', identity: this.getPlayerIdentity() };
+    }
+    if (this.authInFlight) {
+      return {
+        status: 'failed',
+        identity: this.getPlayerIdentity(),
+        error: 'Sign-in is already in progress.',
+      };
+    }
+    if (this.adInFlight) {
+      return {
+        status: 'failed',
+        identity: this.getPlayerIdentity(),
+        error: 'Please wait for the ad to finish.',
+      };
+    }
+
+    const player = this.bridge?.player;
+    if (!player || typeof player.authorize !== 'function') {
+      return { status: 'unavailable', identity: this.getPlayerIdentity() };
+    }
+
+    this.authInFlight = true;
+    try {
+      // Invoke directly on `player` before any `await` so the browser keeps the click gesture context.
+      const maybePromise = player.authorize({});
+      await maybePromise;
+
+      const identity = this.getPlayerIdentity();
+      if (identity.isAuthorized) {
+        this.callbacks.onAuthStateChange?.(identity);
+        return { status: 'authorized', identity };
+      }
+      return { status: 'cancelled', identity };
+    } catch (err) {
+      const identity = this.getPlayerIdentity();
+      if (identity.isAuthorized) {
+        this.callbacks.onAuthStateChange?.(identity);
+        return { status: 'authorized', identity };
+      }
+      const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      const looksCancelled = /cancel|closed|dismiss|abort|denied/i.test(message);
+      return {
+        status: looksCancelled ? 'cancelled' : 'failed',
+        identity,
+        error: message || undefined,
+      };
+    } finally {
+      this.authInFlight = false;
+    }
   }
 
   public async submitLeaderboardValue(category: LeaderboardCategory, value: number): Promise<boolean> {
@@ -1078,6 +1175,9 @@ export class PlaygamaBridgeService {
       interstitialSupported: this.isInterstitialSupported(),
       rewardedSupported: this.isRewardedSupported(),
       bannerSupported: this.isBannerSupported(),
+      authorizationSupported: this.isAuthorizationSupported(),
+      isAuthorized: this.isPlayerAuthorized(),
+      authInFlight: this.authInFlight,
       leaderboardType: this.getLeaderboardType(),
       adInFlight: this.adInFlight,
       interstitialCooldownRemainingMs: this.getInterstitialCooldownRemainingMs(),

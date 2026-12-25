@@ -54,7 +54,7 @@ import type {
   WeaponId,
 } from './types';
 import { PreviewStage3D, type PreviewLoadout } from './world/PreviewStage3D';
-import type { PlaygamaLeaderboardResult } from './playgama';
+import type { PlaygamaAuthResult, PlaygamaLeaderboardResult } from './playgama';
 
 export type ShopTabId = 'weapons' | 'skills' | 'power' | 'skins' | 'customize';
 
@@ -94,6 +94,7 @@ export interface UiCallbacks {
   onCloseShop: () => void;
   onOpenLeaderboard?: (category: LeaderboardCategory) => Promise<PlaygamaLeaderboardResult | 'native'>;
   getPlayerIdentityLabel?: () => string | null;
+  onSignIn?: () => Promise<PlaygamaAuthResult>;
   onWatchReviveAd?: () => Promise<'rewarded' | 'skipped' | 'failed' | 'unavailable'>;
   onWatchDoubleCoinsAd?: () => Promise<{ status: 'rewarded' | 'skipped' | 'failed' | 'unavailable'; bonusCoins: number }>;
   onOpenDailyMysteryBox?: () => Promise<{
@@ -133,6 +134,10 @@ export class GameUI {
   private settingsOverlay = document.getElementById('settings-overlay')!;
   private leaderboardOverlay = document.getElementById('leaderboard-overlay');
   private hubLbBtn = document.getElementById('btn-open-leaderboard') as HTMLButtonElement | null;
+  private hubSignInBtn = document.getElementById('btn-hub-signin') as HTMLButtonElement | null;
+  private hubAuthFeedback = document.getElementById('hub-auth-feedback');
+  private authFeedbackTimer: number | null = null;
+  private authBusy = false;
   private goLbBtn = document.getElementById('btn-go-leaderboard') as HTMLButtonElement | null;
   private victoryDoubleBtn = document.getElementById('btn-victory-double') as HTMLButtonElement | null;
   private goReviveBtn = document.getElementById('btn-go-revive') as HTMLButtonElement | null;
@@ -408,6 +413,40 @@ export class GameUI {
     });
     document.getElementById('btn-hub-mute')?.addEventListener('click', () => {
       this.callbacks.onToggleMute();
+    });
+    this.hubSignInBtn?.addEventListener('click', () => {
+      if (!this.callbacks.onSignIn || this.authBusy || !this.hubSignInBtn) return;
+      this.authBusy = true;
+      this.hubSignInBtn.disabled = true;
+      const labelEl = this.hubSignInBtn.querySelector('[data-signin-label]');
+      if (labelEl) labelEl.textContent = 'SIGNING IN...';
+      this.clearAuthFeedback();
+      // Invoke onSignIn synchronously from the click handler so bridge.player.authorize({})
+      // executes directly within the user gesture stack.
+      const authPromise = this.callbacks.onSignIn();
+      void authPromise
+        .then((res) => {
+          if (res.status === 'authorized' || res.status === 'already_authorized') {
+            this.clearAuthFeedback();
+            this.hubSignInBtn?.classList.add('hidden');
+            this.refreshLeaderboardIdentityPill();
+          } else if (res.status === 'cancelled') {
+            this.showAuthFeedback('Sign-in cancelled. You can keep playing as guest.');
+          } else if (res.status === 'failed') {
+            this.showAuthFeedback('Sign-in unavailable right now. You can keep playing as guest.');
+          } else if (res.status === 'unavailable') {
+            this.hubSignInBtn?.classList.add('hidden');
+            this.clearAuthFeedback();
+          }
+        })
+        .catch(() => {
+          this.showAuthFeedback('Sign-in failed. You can keep playing as guest.');
+        })
+        .finally(() => {
+          this.authBusy = false;
+          if (this.hubSignInBtn) this.hubSignInBtn.disabled = false;
+          if (labelEl) labelEl.textContent = 'SIGN IN';
+        });
     });
     document.getElementById('btn-pause-mute')?.addEventListener('click', () => {
       this.callbacks.onToggleMute();
@@ -1834,7 +1873,43 @@ export class GameUI {
     return sec;
   }
 
-  public setPlatformCapabilities(caps: { leaderboardVisible: boolean; rewardedSupported: boolean }): void {
+  private clearAuthFeedback(): void {
+    if (this.authFeedbackTimer !== null) {
+      window.clearTimeout(this.authFeedbackTimer);
+      this.authFeedbackTimer = null;
+    }
+    if (this.hubAuthFeedback) this.hubAuthFeedback.textContent = '';
+  }
+
+  private showAuthFeedback(msg: string): void {
+    this.clearAuthFeedback();
+    if (!this.hubAuthFeedback) return;
+    this.hubAuthFeedback.textContent = msg;
+    this.authFeedbackTimer = window.setTimeout(() => {
+      this.authFeedbackTimer = null;
+      if (this.hubAuthFeedback) this.hubAuthFeedback.textContent = '';
+    }, 4500);
+  }
+
+  public refreshLeaderboardIdentityPill(): void {
+    const idEl = document.getElementById('lb-player-identity');
+    if (!idEl) return;
+    const label = this.callbacks.getPlayerIdentityLabel?.() ?? null;
+    if (label) {
+      idEl.textContent = label;
+      idEl.classList.remove('hidden');
+    } else {
+      idEl.textContent = '';
+      idEl.classList.add('hidden');
+    }
+  }
+
+  public setPlatformCapabilities(caps: {
+    leaderboardVisible: boolean;
+    rewardedSupported: boolean;
+    authorizationSupported?: boolean;
+    isAuthorized?: boolean;
+  }): void {
     this.rewardedAvailable = caps.rewardedSupported;
     // Keep leaderboard and rewarded ad buttons visible so users see them even outside Playgama;
     // clicking while unavailable displays a clear status message without granting fake rewards.
@@ -1851,6 +1926,18 @@ export class GameUI {
     if (this.hubLbBtn) {
       this.hubLbBtn.dataset.lbSupported = caps.leaderboardVisible ? '1' : '0';
     }
+
+    // Strict Bridge v2 Authorization visibility: show SIGN IN ONLY when supported and logged out.
+    const showSignIn = Boolean(caps.authorizationSupported) && !Boolean(caps.isAuthorized);
+    this.hubSignInBtn?.classList.toggle('hidden', !showSignIn);
+    if (this.hubSignInBtn) {
+      this.hubSignInBtn.dataset.authSupported = caps.authorizationSupported ? '1' : '0';
+      this.hubSignInBtn.dataset.authorized = caps.isAuthorized ? '1' : '0';
+    }
+    if (!showSignIn) {
+      this.clearAuthFeedback();
+    }
+    this.refreshLeaderboardIdentityPill();
   }
 
   private syncLeaderboardTabs(): void {

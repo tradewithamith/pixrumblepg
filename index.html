@@ -150,6 +150,12 @@
       text-shadow: 0 3px 0 #0a1830, 0 0 18px rgba(0, 240, 255, 0.65);
     }
 
+    .menu-head,
+    .menu-body,
+    .menu-daily-col {
+      display: contents;
+    }
+
     .menu-sub {
       font-size: 13px;
       color: var(--cyan);
@@ -1621,6 +1627,7 @@
 
     .hud-actions {
       display: flex;
+      align-items: center;
       gap: 6px;
       pointer-events: auto;
       flex-wrap: wrap;
@@ -1628,15 +1635,23 @@
     }
 
     .hud-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
       background: rgba(9, 17, 34, 0.88);
       border: 2px solid rgba(0, 240, 255, 0.45);
       border-radius: 4px;
       color: #fff;
       font-family: 'Silkscreen', monospace;
       font-size: 10px;
-      padding: 6px 9px;
+      line-height: 1;
+      white-space: nowrap;
+      padding: 0 9px;
+      height: 36px;
       min-height: 36px;
       cursor: pointer;
+      flex: 0 0 auto;
     }
     .hud-icon-btn.active { border-color: var(--emerald); color: var(--emerald); }
     .hud-icon-btn.shop-btn {
@@ -2096,10 +2111,10 @@
       .info-grid, .custom-layout { grid-template-columns: 1fr; }
       .custom-preview-box { position: static; flex-direction: row; justify-content: center; }
       #shop-pixel-preview { width: 104px; height: 104px; }
-      .hud-vitals { min-width: 155px; padding: 6px 8px; margin-left: 38px; }
-      .hud-center { min-width: 160px; padding: 5px 8px; }
+      .hud-vitals { min-width: 150px; padding: 6px 8px; margin-left: 0; }
+      .hud-center { min-width: 150px; padding: 5px 8px; }
       .skill-slot { width: 54px; height: 46px; }
-      .hud-icon-btn { min-height: 44px; padding: 6px 10px; font-size: 10px; }
+      .hud-icon-btn { min-height: 36px; height: 36px; padding: 0 9px; font-size: 10px; }
       .tut-brand-tag { display: none; }
       .tutorial-shell { padding: 12px 14px; gap: 10px; max-height: 100%; }
       .tut-controls-visual { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -2118,14 +2133,224 @@
       .tut-body::-webkit-scrollbar { width: 5px; }
     }
 
-    @media (max-height: 460px) {
-      #hub-overlay { padding-top: max(52px, env(safe-area-inset-top)); }
-      .menu-shell { padding: 12px 16px; gap: 8px; max-width: 440px; }
-      .menu-title { font-size: 20px; }
+    @media (max-height: 540px) {
+      .overlay-layer {
+        padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      }
+      #hub-overlay {
+        padding: max(48px, calc(env(safe-area-inset-top) + 40px)) max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+        justify-content: center;
+      }
+      .hub-corner-controls {
+        top: max(8px, env(safe-area-inset-top));
+        left: max(12px, env(safe-area-inset-left));
+        right: max(12px, env(safe-area-inset-right));
+        height: 34px;
+        align-items: center;
+        justify-content: flex-end;
+      }
+      .hub-corner-controls .sound-toggle-btn {
+        height: 34px;
+        min-height: 34px;
+        padding: 0 10px;
+        font-size: 10px;
+      }
+      .menu-shell {
+        width: 100%;
+        max-width: min(740px, 100%);
+        max-height: 100%;
+        overflow: hidden;
+        padding: 12px 16px;
+        gap: 10px;
+      }
+      .menu-head {
+        display: flex;
+        width: 100%;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 8px;
+        border-bottom: 2px solid rgba(0, 240, 255, 0.22);
+      }
+      .menu-title {
+        font-size: clamp(18px, 3vw, 24px);
+        white-space: nowrap;
+      }
       .menu-sub, .menu-tip { display: none; }
-      .menu-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      #btn-start-run { grid-column: 1 / -1; }
-      .btn-primary, .btn-secondary { min-height: 38px; padding: 8px 12px; font-size: 12px; }
+      .menu-stats {
+        width: auto;
+        min-width: 0;
+        flex-wrap: nowrap;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+      .stat-pill {
+        padding: 4px 8px;
+        font-size: 10px;
+      }
+      .menu-body {
+        display: grid;
+        width: 100%;
+        grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.14fr);
+        gap: 12px;
+        align-items: stretch;
+      }
+      .menu-daily-col {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .menu-daily-col .daily-box-card {
+        grid-template-columns: auto minmax(0, 1fr);
+        padding: 10px 11px;
+        gap: 8px 10px;
+      }
+      .menu-daily-col .btn-daily-open {
+        grid-column: 1 / -1;
+        width: 100%;
+        min-height: 36px;
+        padding: 6px 10px;
+        font-size: 10px;
+      }
+      #daily-box-feedback {
+        margin-top: 0;
+        font-size: 10px;
+      }
+      .menu-buttons {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+        margin-top: 0;
+        align-content: center;
+      }
+      #btn-start-run {
+        grid-column: 1 / -1;
+        min-height: 42px;
+        padding: 8px 14px;
+        font-size: 13px;
+      }
+      #btn-open-leaderboard {
+        min-height: 36px !important;
+        padding: 6px 8px !important;
+        font-size: 10px !important;
+      }
+      .menu-buttons .btn-secondary {
+        min-height: 36px;
+        padding: 6px 8px;
+        font-size: 10px;
+      }
+      .modal-overlay {
+        padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      }
+      .modal-box {
+        max-height: 100%;
+        padding: 12px 14px;
+        gap: 8px;
+      }
+      .modal-head {
+        padding-bottom: 6px;
+      }
+      .modal-head .btn-secondary,
+      .modal-head .btn-gold {
+        height: 34px;
+        min-height: 34px !important;
+        padding: 0 12px !important;
+        font-size: 10px !important;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      #pause-overlay .modal-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      #pause-overlay #btn-resume {
+        grid-column: 1 / -1;
+        min-height: 40px;
+      }
+      #pause-overlay #btn-pause-mute {
+        min-height: 36px !important;
+        font-size: 10px !important;
+      }
+      #pause-overlay .btn-secondary,
+      #pause-overlay .btn-gold {
+        min-height: 36px !important;
+        padding: 6px 10px !important;
+        font-size: 10px !important;
+      }
+      #victory-overlay .summary-grid,
+      #gameover-overlay .summary-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+      #victory-overlay .modal-box,
+      #gameover-overlay .modal-box {
+        max-width: min(680px, 100%) !important;
+      }
+      #victory-overlay .summary-label,
+      #gameover-overlay .summary-label {
+        font-size: 9px;
+      }
+    }
+
+    @media (max-height: 380px) {
+      #hub-overlay {
+        padding-top: max(42px, calc(env(safe-area-inset-top) + 36px));
+      }
+      .hub-corner-controls {
+        height: 30px;
+      }
+      .hub-corner-controls .sound-toggle-btn {
+        height: 30px;
+        min-height: 30px;
+        padding: 0 9px;
+        font-size: 9px;
+      }
+      .menu-shell {
+        padding: 9px 12px;
+        gap: 7px;
+      }
+      .menu-head {
+        padding-bottom: 5px;
+      }
+      .menu-title {
+        font-size: 18px;
+      }
+      .stat-pill {
+        padding: 3px 6px;
+        font-size: 9px;
+      }
+      .menu-daily-col .daily-box-card {
+        padding: 7px 9px;
+        gap: 6px 8px;
+      }
+      .menu-daily-col .daily-box-icon {
+        width: 32px;
+        height: 32px;
+      }
+      .menu-daily-col .btn-daily-open {
+        min-height: 32px;
+        font-size: 9px;
+      }
+      #btn-start-run {
+        min-height: 36px;
+        font-size: 12px;
+      }
+      #btn-open-leaderboard,
+      .menu-buttons .btn-secondary {
+        min-height: 32px !important;
+        padding: 4px 6px !important;
+        font-size: 9px !important;
+      }
+    }
+
+    @media (max-height: 460px) {
       #tutorial-overlay { padding: 6px 10px; }
       .tutorial-shell { padding: 8px 12px; gap: 6px; max-height: 100%; }
       .tut-top-bar { padding-bottom: 6px; gap: 8px; }
@@ -2159,7 +2384,8 @@
       .preview-stage-wrap { height: 132px; }
       .shop-shell { padding: 10px 12px; gap: 6px; }
       .shop-header { padding-bottom: 6px; }
-      .hud-vitals { min-width: 145px; padding: 4px 7px; margin-left: 44px; }
+      .hud-top { align-items: center; gap: 6px; }
+      .hud-vitals { min-width: 124px; padding: 4px 7px; margin-left: 0; }
       .skill-slot { width: 52px; height: 42px; }
       #sector-banner { top: 30%; font-size: 12px; padding: 5px 12px; }
       #levelup-toast { bottom: 14px; padding: 4px 10px; }
@@ -2183,18 +2409,24 @@
       .modal-actions { gap: 6px; }
       .btn-reward { min-height: 38px; padding: 8px 12px; font-size: 11px; }
       .btn-gold { min-height: 38px !important; padding: 8px 12px !important; font-size: 11px !important; }
-      .hud-center { padding: 4px 8px; min-width: 140px; }
-      .hud-icon-btn { min-height: 36px; padding: 4px 8px; font-size: 9px; }
-      .hud-actions { gap: 4px; flex-wrap: nowrap; }
+      .hud-center { padding: 4px 8px; min-width: 116px; }
+      .hud-wave { font-size: 10px; }
+      .hud-score-row { font-size: 10px; gap: 7px; }
+      .hud-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; flex: 0 0 auto; }
+      .hud-icon-btn { height: 34px; min-height: 34px; padding: 0 6px; font-size: 9px; gap: 4px; }
+      .hud-icon-btn.sound-btn svg { width: 14px; height: 14px; }
     }
 
     @media (max-width: 600px) {
-      .hud-top { flex-wrap: wrap; gap: 6px; }
-      .hud-vitals { flex: 1 1 46%; min-width: 140px; max-width: none; margin-left: 36px; padding: 5px 8px; }
-      .hud-actions { flex: 1 1 auto; gap: 4px; }
+      .hud-top { flex-wrap: wrap; align-items: center; gap: 6px; }
+      .hud-vitals { flex: 1 1 44%; min-width: 130px; max-width: none; margin-left: 0; padding: 5px 8px; }
+      .hud-actions { flex: 0 0 auto; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; margin-left: auto; }
       .hud-center { order: 3; flex: 1 1 100%; min-width: 0; padding: 4px 10px; }
-      .hud-icon-btn { min-height: 40px; padding: 5px 8px; font-size: 9px; }
-      .sound-toggle-btn { min-height: 40px; padding: 6px 10px; }
+      .hud-icon-btn { height: 34px; min-height: 34px; padding: 0 6px; font-size: 9px; }
+      .sound-toggle-btn { min-height: 36px; height: 36px; padding: 0 10px; }
+      .menu-shell { padding: 14px 14px; gap: 10px; }
+      .menu-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      #btn-start-run { grid-column: 1 / -1; }
       .shop-grid { grid-template-columns: 1fr; }
       .setting-row { flex-wrap: wrap; gap: 8px; }
       #sector-banner { top: 32%; font-size: 13px; padding: 6px 12px; }
@@ -2217,11 +2449,120 @@
     .hub-corner-controls {
       position: fixed;
       top: max(12px, env(safe-area-inset-top));
+      left: max(16px, env(safe-area-inset-left));
       right: max(16px, env(safe-area-inset-right));
       display: flex;
+      align-items: center;
+      justify-content: flex-end;
       gap: 8px;
-      pointer-events: auto;
+      pointer-events: none;
       z-index: 30;
+    }
+    .hub-corner-controls > * {
+      pointer-events: auto;
+    }
+    .auth-signin-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: linear-gradient(180deg, #ffd43b 0%, #f08c00 100%);
+      border: 2px solid #fff3b0;
+      border-radius: 4px;
+      color: #160d00;
+      font-family: 'Silkscreen', monospace;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      white-space: nowrap;
+      padding: 0 12px;
+      height: 36px;
+      min-height: 36px;
+      cursor: pointer;
+      flex: 0 0 auto;
+      box-shadow: 0 0 0 2px #050912, 0 0 14px rgba(255, 212, 59, 0.35);
+      transition: transform 0.08s ease, filter 0.12s ease;
+    }
+    .auth-signin-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+    }
+    .auth-signin-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+    .auth-signin-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+    .auth-signin-btn svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+      flex: 0 0 auto;
+    }
+    .hub-auth-feedback {
+      position: fixed;
+      top: calc(max(12px, env(safe-area-inset-top)) + 42px);
+      right: max(16px, env(safe-area-inset-right));
+      max-width: min(300px, calc(100vw - 32px));
+      padding: 5px 10px;
+      border-radius: 4px;
+      background: rgba(9, 17, 34, 0.94);
+      border: 1px solid var(--gold);
+      color: var(--gold);
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.25;
+      text-align: right;
+      pointer-events: none;
+      z-index: 31;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    }
+    .hub-auth-feedback:empty {
+      display: none;
+    }
+    @media (max-height: 540px) {
+      .hub-corner-controls {
+        top: max(8px, env(safe-area-inset-top));
+        left: max(12px, env(safe-area-inset-left));
+        right: max(12px, env(safe-area-inset-right));
+        height: 34px;
+        gap: 6px;
+      }
+      .hub-corner-controls .sound-toggle-btn,
+      .hub-corner-controls .auth-signin-btn {
+        height: 34px;
+        min-height: 34px;
+        padding: 0 10px;
+        font-size: 10px;
+        line-height: 1;
+      }
+      .hub-corner-controls .auth-signin-btn svg {
+        width: 14px;
+        height: 14px;
+      }
+      .hub-auth-feedback {
+        top: calc(max(8px, env(safe-area-inset-top)) + 38px);
+        right: max(12px, env(safe-area-inset-right));
+        font-size: 10px;
+        padding: 4px 8px;
+      }
+    }
+    @media (max-height: 380px) {
+      .hub-corner-controls {
+        height: 30px;
+      }
+      .hub-corner-controls .sound-toggle-btn,
+      .hub-corner-controls .auth-signin-btn {
+        height: 30px;
+        min-height: 30px;
+        padding: 0 9px;
+        font-size: 9px;
+      }
+      .hub-auth-feedback {
+        top: calc(max(8px, env(safe-area-inset-top)) + 34px);
+        font-size: 9px;
+      }
     }
 
     .sound-toggle-btn {
@@ -3015,46 +3356,63 @@
   <!-- STREAMLINED MAIN MENU (4 CLEAN BUTTONS) -->
   <div id="hub-overlay" class="overlay-layer">
     <div class="hub-corner-controls">
+      <button id="btn-hub-signin" class="auth-signin-btn hidden" type="button" aria-label="Sign in" title="Sign in with platform account">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="6" y="2" width="4" height="4" fill="currentColor" />
+          <rect x="5" y="6" width="6" height="1" fill="currentColor" />
+          <rect x="4" y="8" width="8" height="2" fill="currentColor" />
+          <rect x="3" y="10" width="10" height="3" fill="currentColor" />
+          <rect x="2" y="13" width="12" height="1" fill="currentColor" />
+        </svg>
+        <span data-signin-label>SIGN IN</span>
+      </button>
       <button id="btn-hub-mute" class="sound-toggle-btn" type="button" aria-label="Toggle Sound" aria-pressed="false" title="Toggle Sound (On / Off)">
         <span data-sound-icon></span>
         <span data-sound-label>ON</span>
       </button>
     </div>
+    <div id="hub-auth-feedback" class="hub-auth-feedback" aria-live="polite"></div>
     <div class="menu-shell pixel-panel">
-      <h1 class="menu-title">PIX RUMBLE</h1>
-      <div class="menu-sub">3D PIXEL ART SURVIVAL • 10+ BOSSES • IN-GAME SHOP</div>
+      <div class="menu-head">
+        <h1 class="menu-title">PIX RUMBLE</h1>
+        <div class="menu-sub">3D PIXEL ART SURVIVAL • 10+ BOSSES • IN-GAME SHOP</div>
 
-      <div class="menu-stats">
-        <div class="stat-pill gold">COINS: <span id="hub-coins">0</span></div>
-        <div class="stat-pill cyan">BEST: <span id="hub-best">0</span></div>
-        <div class="stat-pill">MAX LVL: <span id="hub-wave">1</span></div>
+        <div class="menu-stats">
+          <div class="stat-pill gold">COINS: <span id="hub-coins">0</span></div>
+          <div class="stat-pill cyan">BEST: <span id="hub-best">0</span></div>
+          <div class="stat-pill">MAX LVL: <span id="hub-wave">1</span></div>
+        </div>
       </div>
 
-      <div class="daily-box-card" id="daily-box-card">
-        <div class="daily-box-icon" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" shape-rendering="crispEdges">
-            <rect x="3" y="10" width="18" height="11" fill="#ff9f1c" stroke="#fff3b0" stroke-width="1.5" />
-            <rect x="2" y="6" width="20" height="5" fill="#ffd43b" stroke="#fff3b0" stroke-width="1.5" />
-            <rect x="10.5" y="6" width="3" height="15" fill="#ff2a85" />
-            <rect x="8" y="3" width="4" height="3" fill="#ff2a85" />
-            <rect x="12" y="3" width="4" height="3" fill="#ff2a85" />
-          </svg>
+      <div class="menu-body">
+        <div class="menu-daily-col">
+          <div class="daily-box-card" id="daily-box-card">
+            <div class="daily-box-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" shape-rendering="crispEdges">
+                <rect x="3" y="10" width="18" height="11" fill="#ff9f1c" stroke="#fff3b0" stroke-width="1.5" />
+                <rect x="2" y="6" width="20" height="5" fill="#ffd43b" stroke="#fff3b0" stroke-width="1.5" />
+                <rect x="10.5" y="6" width="3" height="15" fill="#ff2a85" />
+                <rect x="8" y="3" width="4" height="3" fill="#ff2a85" />
+                <rect x="12" y="3" width="4" height="3" fill="#ff2a85" />
+              </svg>
+            </div>
+            <div class="daily-box-meta">
+              <div class="daily-box-title" id="daily-box-title">DAILY MYSTERY BOX</div>
+              <div class="daily-box-sub" id="daily-box-sub">Win 10 – 1,000 Pix Coins daily!</div>
+              <div class="daily-box-countdown hidden" id="daily-box-countdown">NEXT IN 00:00:00 (00:00 UTC)</div>
+            </div>
+            <button id="btn-daily-box" class="btn-daily-open" type="button">OPEN BOX (AD)</button>
+          </div>
+          <div id="daily-box-feedback" aria-live="polite"></div>
         </div>
-        <div class="daily-box-meta">
-          <div class="daily-box-title" id="daily-box-title">DAILY MYSTERY BOX</div>
-          <div class="daily-box-sub" id="daily-box-sub">Win 10 – 1,000 Pix Coins daily!</div>
-          <div class="daily-box-countdown hidden" id="daily-box-countdown">NEXT IN 00:00:00 (00:00 UTC)</div>
-        </div>
-        <button id="btn-daily-box" class="btn-daily-open" type="button">OPEN BOX (AD)</button>
-      </div>
-      <div id="daily-box-feedback" aria-live="polite"></div>
 
-      <div class="menu-buttons">
-        <button id="btn-start-run" class="btn-primary" type="button" data-gate="loading" disabled>LOADING ARENA...</button>
-        <button id="btn-open-leaderboard" class="btn-gold" type="button" style="min-height:44px;font-size:13px">LEADERBOARD</button>
-        <button id="btn-open-controls" class="btn-secondary" type="button">CONTROLS</button>
-        <button id="btn-open-howto" class="btn-secondary" type="button">HOW TO PLAY</button>
-        <button id="btn-open-settings" class="btn-secondary" type="button">SETTINGS</button>
+        <div class="menu-buttons">
+          <button id="btn-start-run" class="btn-primary" type="button" data-gate="loading" disabled>LOADING ARENA...</button>
+          <button id="btn-open-leaderboard" class="btn-gold" type="button" style="min-height:44px;font-size:13px">LEADERBOARD</button>
+          <button id="btn-open-controls" class="btn-secondary" type="button">CONTROLS</button>
+          <button id="btn-open-howto" class="btn-secondary" type="button">HOW TO PLAY</button>
+          <button id="btn-open-settings" class="btn-secondary" type="button">SETTINGS</button>
+        </div>
       </div>
 
       <div class="menu-tip">Customize your hero, unlock skins, weapons &amp; skills inside the Armory Shop!</div>

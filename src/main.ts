@@ -18,6 +18,7 @@ import {
   getLastProfileLoadDiagnostics,
   loadMutePreference,
   loadPlayerProfile,
+  reconcileProfileAfterSignIn,
   saveMutePreference,
   savePlayerProfile,
 } from './storage';
@@ -98,6 +99,8 @@ async function bootstrap(): Promise<void> {
     ui?.setPlatformCapabilities({
       leaderboardVisible: playgama.canShowLeaderboardUI(),
       rewardedSupported: playgama.isRewardedSupported(),
+      authorizationSupported: playgama.isAuthorizationSupported(),
+      isAuthorized: playgama.isPlayerAuthorized(),
     });
   };
 
@@ -155,6 +158,9 @@ async function bootstrap(): Promise<void> {
     },
     onOrientationChange: () => {
       applyOrientationState();
+    },
+    onAuthStateChange: () => {
+      syncPlatformUi();
     },
   });
 
@@ -339,6 +345,22 @@ async function bootstrap(): Promise<void> {
       return playgama.getLeaderboardEntries(category, 'permanent');
     },
     getPlayerIdentityLabel: () => playgama.getPlayerIdentity().name,
+    onSignIn: () => {
+      // Call authorizePlayer() synchronously inside the click handler so bridge.player.authorize({})
+      // retains the browser/platform user gesture context.
+      const authPromise = playgama.authorizePlayer();
+      return authPromise.then(async (res) => {
+        if (res.status === 'authorized') {
+          await reconcileProfileAfterSignIn(profile);
+          await playgama.hydrateLeaderboardWatermarksFromStorage(true);
+          arena?.syncProfileStatsToRun(false);
+          ui.renderHub(profile);
+          syncLeaderboards();
+        }
+        syncPlatformUi();
+        return res;
+      });
+    },
     onWatchReviveAd: async () => {
       if (reviveUsedThisRun || arena.screenMode !== 'gameover' || playgama.isAdInFlight()) {
         return 'unavailable';

@@ -453,3 +453,34 @@ export function saveMutePreference(muted: boolean): Promise<boolean> {
   muteWriteChain = next.catch(() => false);
   return muteWriteChain;
 }
+
+/**
+ * Safely reconciles the active in-memory profile with Bridge Cloud Storage
+ * immediately after Playgama Player Authorization succeeds.
+ * Preserves higher coins, scores, completed levels, unlocks, and daily claims.
+ */
+export async function reconcileProfileAfterSignIn(currentProfile: PlayerProfile): Promise<boolean> {
+  const res = await loadStateDetailed<Partial<PlayerProfile>>(PROFILE_KEY);
+  if (!res.ok) {
+    // Cloud storage could not be read; never overwrite remote data with local defaults.
+    cloudReadFailed = true;
+    lastLoadDiagnostics = {
+      status: 'read_failed_fallback',
+      source: res.source,
+      error: res.error,
+    };
+    return false;
+  }
+
+  cloudReadFailed = false;
+  if (res.found && res.value !== null) {
+    const remote = sanitizeProfile(res.value);
+    const merged = mergeSafely(remote, currentProfile);
+    Object.assign(currentProfile, merged);
+    lastLoadDiagnostics = { status: 'cloud_loaded', source: res.source };
+    return savePlayerProfile(currentProfile, { reason: 'user' });
+  }
+
+  lastLoadDiagnostics = { status: 'empty_default', source: res.source };
+  return savePlayerProfile(currentProfile, { reason: 'user' });
+}

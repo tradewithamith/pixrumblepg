@@ -40,6 +40,25 @@ function clamp01(v: number): number {
   return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 }
 
+function isContextBlocked(c: AudioContext | null): boolean {
+  if (!c) return false;
+  const state = c.state as string;
+  return state === 'suspended' || state === 'interrupted';
+}
+
+function hintPlaybackAudioSession(): void {
+  try {
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { audioSession?: { type?: string } })
+      : undefined;
+    if (nav?.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore unsupported audioSession APIs
+  }
+}
+
 export function createAudio(options: AudioManagerOptions = {}): AudioManager {
   let bgmVol = clamp01(options.bgmVolume ?? 0.35);
   let sfxVol = clamp01(options.sfxVolume ?? 0.65);
@@ -53,10 +72,26 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
   let sfxGain: GainNode | null = null;
   let bgmSource: AudioBufferSourceNode | null = null;
   let pendingBgm: { key: string; opts?: PlayBgmOptions } | null = null;
+  let silentBuffer: AudioBuffer | null = null;
+  let stateChangeHandler: (() => void) | null = null;
   let disposed = false;
 
   const buffers = new Map<string, AudioBuffer>();
   const lastSfxAt = new Map<string, number>();
+
+  const playSilentUnlockBuffer = (c: AudioContext) => {
+    try {
+      if (!silentBuffer) {
+        silentBuffer = c.createBuffer(1, 1, 22050);
+      }
+      const source = c.createBufferSource();
+      source.buffer = silentBuffer;
+      source.connect(c.destination);
+      source.start(0);
+    } catch {
+      // Ignore silent unlock failures in restricted contexts
+    }
+  };
 
   const ensureContext = (): AudioContext | null => {
     if (disposed || typeof window === 'undefined') return null;
@@ -66,6 +101,7 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
     try {
+      hintPlaybackAudioSession();
       ctx = new AudioCtx();
       masterGain = ctx.createGain();
       bgmGain = ctx.createGain();
@@ -76,6 +112,13 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
       bgmGain.connect(masterGain);
       sfxGain.connect(masterGain);
       masterGain.connect(ctx.destination);
+      stateChangeHandler = () => {
+        if (disposed || !ctx) return;
+        if (ctx.state === 'running' && pendingBgm && buffers.has(pendingBgm.key)) {
+          startBgmBuffer(pendingBgm.key, pendingBgm.opts);
+        }
+      };
+      ctx.addEventListener?.('statechange', stateChangeHandler);
       return ctx;
     } catch {
       return null;
@@ -85,7 +128,7 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
   const startBgmBuffer = (key: string, opts?: PlayBgmOptions) => {
     const c = ensureContext();
     const buffer = buffers.get(key);
-    if (!c || !bgmGain || !buffer || disposed) {
+    if (!c || !bgmGain || !buffer || disposed || c.state !== 'running') {
       pendingBgm = { key, opts };
       return;
     }
@@ -150,11 +193,25 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
       return { loaded, failed };
     },
     async unlock(): Promise<void> {
+      hintPlaybackAudioSession();
       const c = ensureContext();
       if (!c || disposed) return;
-      if (c.state === 'suspended') {
+      const blocked = isContextBlocked(c);
+      // Trigger resume and silent 1-sample buffer synchronously inside the user gesture stack (required on iOS Safari)
+      let resumePromise: Promise<void> | null = null;
+      if (blocked) {
         try {
-          await c.resume();
+          resumePromise = c.resume();
+        } catch {
+          resumePromise = null;
+        }
+      }
+      if (blocked || !bgmSource) {
+        playSilentUnlockBuffer(c);
+      }
+      if (resumePromise) {
+        try {
+          await resumePromise;
         } catch {
           // Will retry on next user gesture
         }
@@ -208,6 +265,7 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
     dispose(): void {
       disposed = true;
       pendingBgm = null;
+      silentBuffer = null;
       if (bgmSource) {
         try {
           bgmSource.stop();
@@ -219,6 +277,10 @@ export function createAudio(options: AudioManagerOptions = {}): AudioManager {
       }
       buffers.clear();
       if (ctx) {
+        if (stateChangeHandler) {
+          ctx.removeEventListener?.('statechange', stateChangeHandler);
+          stateChangeHandler = null;
+        }
         void ctx.close().catch(() => {});
         ctx = null;
       }

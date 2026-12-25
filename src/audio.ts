@@ -35,6 +35,12 @@ function detectFileProtocol(): boolean {
   }
 }
 
+function isContextBlocked(ctx: AudioContext | null): boolean {
+  if (!ctx) return false;
+  const state = ctx.state as string;
+  return state === 'suspended' || state === 'interrupted';
+}
+
 export class GameAudio {
   private mgr: AudioManager;
   private readonly isFileProtocol: boolean;
@@ -92,6 +98,26 @@ export class GameAudio {
   private attachGestureListeners(): void {
     if (typeof window === 'undefined' || !window.addEventListener) return;
     const onGesture = () => {
+      if (this.disposed) return;
+      if (this.adMuted || this.hiddenMuted) {
+        this.userUnlocked = true;
+        this.bgmRequested = true;
+        return;
+      }
+      const needsWebAudio = this.fallbackKeys.size < ALL_TRACK_KEYS.length;
+      const webAudioBlocked = needsWebAudio && (!this.mgr.context || isContextBlocked(this.mgr.context));
+      const webAudioNeedsBgm = !this.fallbackKeys.has('bgm') && !this.webAudioBgmStarted;
+      const fallbackNeedsPlay =
+        this.fallbackKeys.has('bgm') && !this.isMuted() && (!this.htmlBgm || this.htmlBgm.paused);
+      if (
+        this.userUnlocked &&
+        this.bgmRequested &&
+        !webAudioBlocked &&
+        !webAudioNeedsBgm &&
+        !fallbackNeedsPlay
+      ) {
+        return;
+      }
       this.unlockAndPlayBgm();
     };
     const opts: AddEventListenerOptions = {
@@ -100,20 +126,16 @@ export class GameAudio {
       signal: this.gestureAbort.signal,
     };
     window.addEventListener('pointerdown', onGesture, opts);
+    window.addEventListener('pointerup', onGesture, opts);
     window.addEventListener('keydown', onGesture, opts);
     window.addEventListener('click', onGesture, opts);
     window.addEventListener('touchstart', onGesture, opts);
+    window.addEventListener('touchend', onGesture, opts);
   }
 
   private maybeDetachGestureListeners(): void {
-    if (this.disposed || !this.userUnlocked || !this.bgmRequested) return;
-    if (this.fallbackKeys.has('bgm')) {
-      if (this.htmlBgmPlaying) {
-        this.gestureAbort.abort();
-      }
-    } else if (this.webAudioBgmStarted && this.mgr.context?.state === 'running') {
-      this.gestureAbort.abort();
-    }
+    // Keep lightweight passive gesture listeners active until dispose() so
+    // iOS Safari 'interrupted' AudioContexts can recover on the next tap.
   }
 
   private ensureHtmlBgm(): HTMLAudioElement | null {
@@ -123,6 +145,8 @@ export class GameAudio {
       const el = new Audio(TRACKS.bgm);
       el.loop = true;
       el.preload = 'auto';
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
       el.muted = this.isMuted();
       el.volume = this.isMuted() ? 0 : this.bgmVol;
       this.htmlBgm = el;
@@ -189,6 +213,8 @@ export class GameAudio {
         try {
           const el = new Audio(url);
           el.preload = 'auto';
+          el.setAttribute('playsinline', '');
+          el.setAttribute('webkit-playsinline', '');
           pool.push(el);
         } catch {
           break;
@@ -313,9 +339,8 @@ export class GameAudio {
     this.userUnlocked = true;
     this.bgmRequested = true;
 
-    if (this.fallbackKeys.has('bgm')) {
-      this.startHtmlBgm();
-    } else {
+    const usesWebAudio = this.fallbackKeys.size < ALL_TRACK_KEYS.length;
+    if (usesWebAudio && !this.adMuted && !this.hiddenMuted) {
       void this.mgr.unlock().then(() => {
         if (this.disposed) return;
         if (this.fallbackKeys.has('bgm')) {
@@ -324,11 +349,14 @@ export class GameAudio {
           this.maybeDetachGestureListeners();
         }
       });
-      if (!this.webAudioBgmStarted) {
-        this.webAudioBgmStarted = true;
-        // Bus gain already applies this.bgmVol, so pass 1.0 here to avoid quadratic attenuation
-        this.mgr.playBgm('bgm', { loop: true, volume: 1.0, fadeMs: 350 });
-      }
+    }
+
+    if (this.fallbackKeys.has('bgm')) {
+      this.startHtmlBgm();
+    } else if (!this.webAudioBgmStarted) {
+      this.webAudioBgmStarted = true;
+      // Bus gain already applies this.bgmVol, so pass 1.0 here to avoid quadratic attenuation
+      this.mgr.playBgm('bgm', { loop: true, volume: 1.0, fadeMs: 350 });
     }
 
     this.applyEffectiveMute();
@@ -366,12 +394,14 @@ export class GameAudio {
     };
 
     const ctx = this.mgr.context;
-    if (!ctx || ctx.state === 'suspended') {
-      void this.mgr.unlock().then(() => {
-        if (!this.disposed && !this.isMuted() && !this.fallbackKeys.has(key)) {
-          this.mgr.playSfx(key, sfxOpts);
-        }
-      });
+    if (!ctx || isContextBlocked(ctx)) {
+      if (!this.adMuted && !this.hiddenMuted) {
+        void this.mgr.unlock().then(() => {
+          if (!this.disposed && !this.isMuted() && !this.fallbackKeys.has(key)) {
+            this.mgr.playSfx(key, sfxOpts);
+          }
+        });
+      }
       return;
     }
 
@@ -409,7 +439,7 @@ export class GameAudio {
     if (ctx) {
       if (muted && ctx.state === 'running') {
         void ctx.suspend().catch(() => {});
-      } else if (!muted && ctx.state === 'suspended' && !this.isMuted()) {
+      } else if (!muted && isContextBlocked(ctx) && !this.isMuted()) {
         void ctx.resume().catch(() => {});
       }
     }
@@ -425,7 +455,7 @@ export class GameAudio {
     if (ctx) {
       if (hidden && ctx.state === 'running') {
         void ctx.suspend().catch(() => {});
-      } else if (!hidden && ctx.state === 'suspended' && !this.isMuted()) {
+      } else if (!hidden && isContextBlocked(ctx) && !this.isMuted()) {
         void ctx.resume().catch(() => {});
       }
     }
